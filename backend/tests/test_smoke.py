@@ -284,6 +284,124 @@ def test_status_rest_and_grpc_endpoints(monkeypatch):
     assert list(parsed.status) == sample_slots
 
 
+def test_schedule_endpoint_shape_and_legacy_endpoints_unchanged(monkeypatch):
+    import asyncio
+    from proto import status_pb2
+    from untils import cache, tools
+
+    monkeypatch.setattr(tools, "today_str", lambda: "30.11.2026")
+    today_q = {
+        code: [1 if (i + code) % 5 == 0 else 0 for i in range(48)]
+        for code in tools.EXPECTED_QUEUES
+    }
+    tomorrow_q = {
+        code: [1 if (i + code + 2) % 5 == 0 else 0 for i in range(48)]
+        for code in tools.EXPECTED_QUEUES
+    }
+
+    async def fake_two_days():
+        return {
+            "date": "30.11.2026",
+            "queues": today_q,
+            "days": {"30.11.2026": today_q, "01.12.2026": tomorrow_q},
+        }
+
+    monkeypatch.setattr(cache.tools, "get_schedule", fake_two_days)
+    monkeypatch.setattr(cache, "_cache", None)
+    monkeypatch.setattr(cache, "_refresh_task", None)
+    monkeypatch.setattr(cache, "_last_on_demand", 0.0)
+    monkeypatch.setattr(cache, "_first_boot", False)
+    monkeypatch.setattr(cache, "_lock", asyncio.Lock())
+    monkeypatch.setattr(cache, "get_redis_client", lambda: None)
+
+    recorded: list[int] = []
+    orig_record = stats_tracker.record_graph_request
+
+    def spy_record(q):
+        recorded.append(q)
+        return orig_record(q)
+
+    monkeypatch.setattr(stats_tracker, "record_graph_request", spy_record)
+
+    # 1. Two-day response shape + stats tracking
+    resp = client.get("/api/schedule?queue=31")
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "queue": 31,
+        "days": [
+            {"date": "30.11.2026", "is_today": True, "slots": today_q[31]},
+            {"date": "01.12.2026", "is_today": False, "slots": tomorrow_q[31]},
+        ],
+    }
+    assert recorded == [31]
+
+    # Dot notation normalizes to integer queue code
+    resp_dot = client.get("/api/schedule?queue=3.1")
+    assert resp_dot.status_code == 200
+    assert resp_dot.json()["queue"] == 31
+
+    # 2. Legacy /status and gRPC still return TODAY only
+    status_resp = client.get("/api/status?queue=31")
+    assert status_resp.status_code == 200
+    assert status_resp.json() == {"Status": today_q[31]}
+
+    req_bytes = status_pb2.StatusRequest(queue="31").SerializeToString()
+    frame = b"\x00" + len(req_bytes).to_bytes(4, "big") + req_bytes
+    grpc_resp = client.post(
+        "/api/grpc/StatusService/GetStatus",
+        content=frame,
+        headers={"Content-Type": "application/grpc-web+proto"},
+    )
+    assert grpc_resp.status_code == 200
+    msg_len = int.from_bytes(grpc_resp.content[1:5], "big")
+    parsed = status_pb2.StatusResponse()
+    parsed.ParseFromString(grpc_resp.content[5 : 5 + msg_len])
+    assert list(parsed.status) == today_q[31]
+
+    # 3. Today-only response omits tomorrow entry
+    async def fake_today_only():
+        return {
+            "date": "30.11.2026",
+            "queues": today_q,
+            "days": {"30.11.2026": today_q},
+        }
+
+    monkeypatch.setattr(cache.tools, "get_schedule", fake_today_only)
+    monkeypatch.setattr(cache, "_cache", None)
+    monkeypatch.setattr(cache, "_last_on_demand", 0.0)
+
+    resp_one = client.get("/api/schedule?queue=31")
+    assert resp_one.status_code == 200
+    assert resp_one.json() == {
+        "queue": 31,
+        "days": [
+            {"date": "30.11.2026", "is_today": True, "slots": today_q[31]},
+        ],
+    }
+
+    # 4. Only-tomorrow page never marks tomorrow as today and /status returns None
+    async def fake_only_tomorrow():
+        return {
+            "date": None,
+            "queues": {},
+            "days": {"01.12.2026": tomorrow_q},
+        }
+
+    monkeypatch.setattr(cache.tools, "get_schedule", fake_only_tomorrow)
+    monkeypatch.setattr(cache, "_cache", None)
+    monkeypatch.setattr(cache, "_last_on_demand", 0.0)
+
+    resp_tom = client.get("/api/schedule?queue=31")
+    assert resp_tom.status_code == 200
+    assert resp_tom.json() == {
+        "queue": 31,
+        "days": [
+            {"date": "01.12.2026", "is_today": False, "slots": tomorrow_q[31]},
+        ],
+    }
+    assert client.get("/api/status?queue=31").json() == {"Status": None}
+
+
 def test_admin_stats_pushes_all_time(monkeypatch, tmp_path):
     monkeypatch.setattr(stats_tracker, "STATS_DIR", str(tmp_path))
     monkeypatch.setattr(stats_tracker, "PUSH_STATS_FILE", str(tmp_path / "push_stats.json"))

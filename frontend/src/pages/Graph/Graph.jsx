@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { queueOptions } from '../../lib/ztoe.js';
+import { formatShortDate, getTodayDateStr, queueOptions } from '../../lib/ztoe.js';
 import {
   fetchVapidPublicKey,
-  loadQueueStatus,
+  loadQueueSchedule,
   subscribeWebPush,
   unsubscribeWebPush,
 } from '../../lib/api.js';
@@ -175,7 +175,7 @@ const QUEUE_GROUPS = ['1', '2', '3', '4', '5', '6'];
 
 // ── SVG Timeline (Linear Scale) ──────────────────────────────────────────────
 
-function Timeline({ statuses, currentMinutes }) {
+function Timeline({ statuses, currentMinutes, isTomorrow = false, dateLabel = '' }) {
   const svgRef = useRef(null);
   const [svgWidth, setSvgWidth] = useState(840);
   const [tooltip, setTooltip] = useState(null);
@@ -213,6 +213,10 @@ function Timeline({ statuses, currentMinutes }) {
     setTooltip({ x: relX, text: `${time}  ${isOff ? 'Відключення' : 'Є світло'}` });
   }
 
+  const timelineAriaLabel = isTomorrow
+    ? `Лінійний графік відключень на завтра${dateLabel ? ` (${dateLabel})` : ''}`
+    : 'Лінійний графік відключень на сьогодні';
+
   return (
     <div className={styles.timelineWrap}>
       <svg
@@ -222,7 +226,7 @@ function Timeline({ statuses, currentMinutes }) {
         preserveAspectRatio="none"
         onMouseMove={handleMouseMove}
         onMouseLeave={() => setTooltip(null)}
-        aria-label="Лінійний графік відключень на сьогодні"
+        aria-label={timelineAriaLabel}
       >
         <defs>
           <linearGradient id="timeline-outage-grad" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -276,39 +280,43 @@ function Timeline({ statuses, currentMinutes }) {
           />
         ))}
 
-        {/* Real-time needle */}
-        <line
-          x1={needleX}
-          y1={0}
-          x2={needleX}
-          y2={HEIGHT}
-          stroke="var(--cyan)"
-          strokeWidth={2.2}
-          strokeDasharray="4 2"
-        />
+        {/* Real-time needle (today only) */}
+        {!isTomorrow && (
+          <>
+            <line
+              x1={needleX}
+              y1={0}
+              x2={needleX}
+              y2={HEIGHT}
+              stroke="var(--cyan)"
+              strokeWidth={2.2}
+              strokeDasharray="4 2"
+            />
 
-        {/* Needle badge */}
-        <rect
-          x={Math.max(2, Math.min(needleX - 22, svgWidth - 46))}
-          y={2}
-          width={44}
-          height={16}
-          rx={4}
-          fill="#07090f"
-          stroke="var(--cyan)"
-          strokeWidth={1}
-        />
-        <text
-          x={Math.max(24, Math.min(needleX, svgWidth - 24))}
-          y={13}
-          textAnchor="middle"
-          fontSize={10}
-          fontFamily="var(--font)"
-          fontWeight={700}
-          fill="var(--cyan)"
-        >
-          {`${String(Math.floor(currentMinutes / 60)).padStart(2, '0')}:${String(currentMinutes % 60).padStart(2, '0')}`}
-        </text>
+            {/* Needle badge */}
+            <rect
+              x={Math.max(2, Math.min(needleX - 22, svgWidth - 46))}
+              y={2}
+              width={44}
+              height={16}
+              rx={4}
+              fill="#07090f"
+              stroke="var(--cyan)"
+              strokeWidth={1}
+            />
+            <text
+              x={Math.max(24, Math.min(needleX, svgWidth - 24))}
+              y={13}
+              textAnchor="middle"
+              fontSize={10}
+              fontFamily="var(--font)"
+              fontWeight={700}
+              fill="var(--cyan)"
+            >
+              {`${String(Math.floor(currentMinutes / 60)).padStart(2, '0')}:${String(currentMinutes % 60).padStart(2, '0')}`}
+            </text>
+          </>
+        )}
       </svg>
 
       {/* Hour labels row */}
@@ -642,16 +650,15 @@ export default function Graph() {
   const [queue, setQueue] = useState(() => loadQueueFromStorage());
   const [viewMode, setViewMode] = useState(() => loadViewModeFromStorage());
   const [selectionTab, setSelectionTab] = useState(() => loadSelectionTabFromStorage()); // 'address' | 'queue'
-  const [statuses, setStatuses] = useState(defaultStatuses);
+  const [schedule, setSchedule] = useState({ today: null, tomorrow: null });
+  const [selectedDay, setSelectedDay] = useState('today'); // 'today' | 'tomorrow'
   const [source, setSource] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [currentMinutes, setCurrentMinutes] = useState(() => getCurrentMinutes());
 
-  // Update current time minutes every 20 seconds
-  useEffect(() => {
-    const id = setInterval(() => setCurrentMinutes(getCurrentMinutes()), 20_000);
-    return () => clearInterval(id);
-  }, []);
+  const currentDateRef = useRef(getTodayDateStr());
+  const loadedTodayDateRef = useRef(null);
+  const fetchSeqRef = useRef(0);
 
   const handleSelectQueue = useCallback((newQueue) => {
     const normalized = String(newQueue ?? '');
@@ -699,19 +706,56 @@ export default function Graph() {
     }
   }, [viewMode]);
 
-  const fetchStatuses = useCallback(async (q) => {
+  const fetchStatuses = useCallback(async (q, { resetDay = false } = {}) => {
+    const seq = ++fetchSeqRef.current;
     setIsLoading(true);
     try {
-      const { data, source: src } = await loadQueueStatus(q);
-      setStatuses(data.length > 0 ? normalizeStatuses(data) : defaultStatuses);
+      const { today, tomorrow, source: src } = await loadQueueSchedule(q);
+      if (seq !== fetchSeqRef.current) return;
+
+      const normalizedToday = today?.slots?.length
+        ? { ...today, slots: normalizeStatuses(today.slots) }
+        : null;
+      const normalizedTomorrow = tomorrow?.slots?.length
+        ? { ...tomorrow, slots: normalizeStatuses(tomorrow.slots) }
+        : null;
+
+      const nextTodayDate = normalizedToday?.date || getTodayDateStr();
+      const dateRolledOver =
+        loadedTodayDateRef.current !== null && loadedTodayDateRef.current !== nextTodayDate;
+      loadedTodayDateRef.current = nextTodayDate;
+
+      setSchedule({ today: normalizedToday, tomorrow: normalizedTomorrow });
       setSource(src);
-    } catch (_) {
-      setStatuses(defaultStatuses);
+
+      if (resetDay || dateRolledOver || !normalizedTomorrow) {
+        setSelectedDay('today');
+      }
+    } catch {
+      if (seq !== fetchSeqRef.current) return;
+      setSchedule({ today: null, tomorrow: null });
+      setSelectedDay('today');
       setSource('none');
     } finally {
-      setIsLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, []);
+
+  // Update current time minutes every 20 seconds and reset/refresh on midnight roll-over
+  useEffect(() => {
+    const id = setInterval(() => {
+      setCurrentMinutes(getCurrentMinutes());
+      const todayStr = getTodayDateStr();
+      if (todayStr !== currentDateRef.current) {
+        currentDateRef.current = todayStr;
+        setSelectedDay('today');
+        fetchStatuses(queue, { resetDay: true });
+      }
+    }, 20_000);
+    return () => clearInterval(id);
+  }, [queue, fetchStatuses]);
 
   useEffect(() => {
     fetchStatuses(queue);
@@ -723,18 +767,27 @@ export default function Graph() {
     return () => clearInterval(id);
   }, [queue, fetchStatuses]);
 
+  const hasTomorrow = Boolean(schedule.tomorrow);
+  const activeDay = hasTomorrow && selectedDay === 'tomorrow' ? 'tomorrow' : 'today';
+  const isTomorrowView = activeDay === 'tomorrow';
+  const activeDayEntry = isTomorrowView ? schedule.tomorrow : schedule.today;
+  const statuses = activeDayEntry?.slots ?? defaultStatuses;
+
   const outageRanges = useMemo(() => collectOutageRanges(statuses), [statuses]);
   const currentSlot = getCurrentSlotIndex();
   const queueLabel = `${queue[0]}.${queue[1]}`;
   const srcInfo = source ? SOURCE_LABELS[source] : null;
 
-  const hasData = statuses.some(Boolean);
+  const todayShortDate = formatShortDate(schedule.today?.date || getTodayDateStr());
+  const tomorrowShortDate = schedule.tomorrow ? formatShortDate(schedule.tomorrow.date) : '';
+
+  const hasData = Boolean(activeDayEntry?.slots);
 
   // Stats calculation
   const totalOffSlots = statuses.filter(Boolean).length;
   const totalOffHours = (totalOffSlots * 0.5).toFixed(totalOffSlots % 2 === 0 ? 0 : 1);
   const totalOnHours = (24 - Number(totalOffHours)).toFixed(totalOffSlots % 2 === 0 ? 0 : 1);
-  const isCurrentOff = Boolean(statuses[currentSlot]);
+  const isCurrentOff = !isTomorrowView && Boolean(statuses[currentSlot]);
 
   // ── Section: Queue selection ────────────────────────────────────────────────
   const queueSelectionSection = (
@@ -802,10 +855,16 @@ export default function Graph() {
         <section className={`${styles.card} ${styles.heroVisualCard} ${isLoading ? styles.cardFaded : ''}`}>
           <div className={styles.cardTop}>
             <div className={styles.heroCardHeader}>
-              <h2 className={styles.cardTitle}>Графік відключень · Черга {queueLabel}</h2>
+              <h2 className={styles.cardTitle}>
+                {isTomorrowView
+                  ? `Графік на завтра (${tomorrowShortDate}) · Черга ${queueLabel}`
+                  : `Графік відключень · Черга ${queueLabel}`}
+              </h2>
               <p className={styles.cardDesc}>
                 {hasData
                   ? `Без світла: ${totalOffHours} год · Зі світлом: ${totalOnHours} год`
+                  : isTomorrowView
+                  ? 'Немає даних щодо графіка на завтра'
                   : 'Завантаження або відсутність графіка на добу'}
               </p>
             </div>
@@ -816,6 +875,7 @@ export default function Graph() {
                 <button
                   type="button"
                   className={`${styles.viewToggleBtn} ${viewMode === 'dial' ? styles.viewToggleBtnActive : ''}`}
+                  aria-pressed={viewMode === 'dial'}
                   onClick={() => handleSelectViewMode('dial')}
                   title="Циферблат годинника"
                 >
@@ -824,6 +884,7 @@ export default function Graph() {
                 <button
                   type="button"
                   className={`${styles.viewToggleBtn} ${viewMode === 'timeline' ? styles.viewToggleBtnActive : ''}`}
+                  aria-pressed={viewMode === 'timeline'}
                   onClick={() => handleSelectViewMode('timeline')}
                   title="Лінійна шкала"
                 >
@@ -832,6 +893,7 @@ export default function Graph() {
                 <button
                   type="button"
                   className={`${styles.viewToggleBtn} ${viewMode === 'intervals' ? styles.viewToggleBtnActive : ''}`}
+                  aria-pressed={viewMode === 'intervals'}
                   onClick={() => handleSelectViewMode('intervals')}
                   title="Список інтервалів відключень"
                 >
@@ -848,7 +910,7 @@ export default function Graph() {
               <button
                 type="button"
                 className={`${styles.refreshBtn} ${isLoading ? styles.refreshBtnSpinning : ''}`}
-                onClick={() => fetchStatuses(queue)}
+                onClick={() => fetchStatuses(queue, { resetDay: true })}
                 disabled={isLoading}
                 aria-label="Оновити графік"
               >
@@ -863,13 +925,50 @@ export default function Graph() {
             </div>
           </div>
 
+          {/* Day Switcher (shown ONLY when tomorrow's schedule is published) */}
+          {hasTomorrow && (
+            <div className={styles.daySwitchRow}>
+              <div className={styles.daySwitch} role="group" aria-label="Вибір дня графіка">
+                <button
+                  type="button"
+                  className={`${styles.daySwitchBtn} ${
+                    !isTomorrowView ? styles.daySwitchBtnActive : ''
+                  }`}
+                  aria-pressed={!isTomorrowView}
+                  onClick={() => setSelectedDay('today')}
+                >
+                  Сьогодні, {todayShortDate}
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.daySwitchBtn} ${
+                    isTomorrowView ? styles.daySwitchBtnActive : ''
+                  }`}
+                  aria-pressed={isTomorrowView}
+                  onClick={() => setSelectedDay('tomorrow')}
+                >
+                  <span>Завтра, {tomorrowShortDate}</span>
+                  <span
+                    className={`${styles.dayNewBadge} ${
+                      isTomorrowView ? styles.dayNewBadgeOnActive : ''
+                    }`}
+                  >
+                    новий
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Clock Dial View */}
           {viewMode === 'dial' && (
             <div className={styles.clockDialSection}>
               <ClockDial
+                key={activeDay}
                 statuses={statuses}
-                currentMinutes={currentMinutes}
                 queueLabel={queueLabel}
+                isTomorrow={isTomorrowView}
+                dateLabel={isTomorrowView ? tomorrowShortDate : todayShortDate}
               />
             </div>
           )}
@@ -877,7 +976,12 @@ export default function Graph() {
           {/* Linear Timeline View */}
           {viewMode === 'timeline' && (
             <div className={styles.linearTimelineSection}>
-              <Timeline statuses={statuses} currentMinutes={currentMinutes} />
+              <Timeline
+                statuses={statuses}
+                currentMinutes={currentMinutes}
+                isTomorrow={isTomorrowView}
+                dateLabel={isTomorrowView ? tomorrowShortDate : todayShortDate}
+              />
             </div>
           )}
 
@@ -887,14 +991,22 @@ export default function Graph() {
               {/* Status Header Strip */}
               <div className={styles.intervalsStatusStrip}>
                 <div className={styles.intervalsStatusLeft}>
-                  <span
-                    className={`${styles.intervalsStatusDot} ${
-                      isCurrentOff ? styles.intervalsStatusDotOff : styles.intervalsStatusDotOn
-                    }`}
-                  />
-                  <span className={styles.intervalsStatusLabel}>
-                    {isCurrentOff ? 'Зараз відключення' : 'Зараз світло є'}
-                  </span>
+                  {isTomorrowView ? (
+                    <span className={styles.intervalsStatusLabel}>
+                      Графік на завтра, {tomorrowShortDate}
+                    </span>
+                  ) : (
+                    <>
+                      <span
+                        className={`${styles.intervalsStatusDot} ${
+                          isCurrentOff ? styles.intervalsStatusDotOff : styles.intervalsStatusDotOn
+                        }`}
+                      />
+                      <span className={styles.intervalsStatusLabel}>
+                        {isCurrentOff ? 'Зараз відключення' : 'Зараз світло є'}
+                      </span>
+                    </>
+                  )}
                 </div>
                 <div className={styles.intervalsStatusRight}>
                   Всього без світла: <strong>{totalOffHours} год</strong>
@@ -904,7 +1016,11 @@ export default function Graph() {
               {/* Intervals List */}
               <div className={styles.intervalsCardList}>
                 {!hasData && (
-                  <p className={styles.emptyState}>Немає даних щодо графіка на сьогодні</p>
+                  <p className={styles.emptyState}>
+                    {isTomorrowView
+                      ? 'Немає даних щодо графіка на завтра'
+                      : 'Немає даних щодо графіка на сьогодні'}
+                  </p>
                 )}
 
                 {hasData && outageRanges.length === 0 && (
@@ -913,14 +1029,19 @@ export default function Graph() {
                       <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
                       <polyline points="22 4 12 14.01 9 11.01" />
                     </svg>
-                    <p>Сьогодні відключень для черги {queueLabel} не заплановано</p>
+                    <p>
+                      {isTomorrowView
+                        ? `Завтра відключень для черги ${queueLabel} не заплановано`
+                        : `Сьогодні відключень для черги ${queueLabel} не заплановано`}
+                    </p>
                   </div>
                 )}
 
                 {hasData &&
                   outageRanges.map(({ start, end, startIdx, endIdx }) => {
-                    const isActive = currentSlot >= startIdx && currentSlot < endIdx;
-                    const isPast = currentSlot >= endIdx;
+                    const isActive =
+                      !isTomorrowView && currentSlot >= startIdx && currentSlot < endIdx;
+                    const isPast = !isTomorrowView && currentSlot >= endIdx;
                     const durationHours = (endIdx - startIdx) * 0.5;
                     const durFormatted = `${durationHours % 1 === 0 ? durationHours : durationHours} год`;
 
@@ -977,9 +1098,11 @@ export default function Graph() {
               <span className={styles.legendItem}>
                 <span className={styles.legendDotOn} /> Є світло
               </span>
-              <span className={styles.legendItem}>
-                <span className={styles.legendNeedle} /> Зараз
-              </span>
+              {!isTomorrowView && (
+                <span className={styles.legendItem}>
+                  <span className={styles.legendNeedle} /> Зараз
+                </span>
+              )}
             </div>
           )}
         </section>

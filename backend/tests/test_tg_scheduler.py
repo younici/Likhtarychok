@@ -498,3 +498,120 @@ def test_end_to_end_with_real_tg_rules_edit_and_forbidden_cleanup(monkeypatch):
     finally:
         tg_rules.clear_cache()
 
+
+def test_scheduler_fires_at_2300_for_tomorrow_0100_off_event_with_120_min_lead(monkeypatch):
+    """End-to-end via real fetch_queue_schedules + parser.parse_days + cache."""
+    from untils import cache, parser, tools
+
+    monkeypatch.setattr(tools, "today_str", lambda: "30.11.2026")
+    monkeypatch.setattr(parser, "CAN_CACHE", True)
+
+    today_slots = [0] * 48
+    # Tomorrow outage 01:00..02:00 -> slots 2 and 3 are 1, slots 0 and 1 (00:00..01:00) are 0
+    tomorrow_slots = _make_48([2, 3])
+    today_q = {code: list(today_slots) for code in tools.EXPECTED_QUEUES}
+    tomorrow_q = {code: list(tomorrow_slots) for code in tools.EXPECTED_QUEUES}
+
+    async def fake_schedule():
+        return {
+            "date": "30.11.2026",
+            "queues": today_q,
+            "days": {"30.11.2026": today_q, "01.12.2026": tomorrow_q},
+        }
+
+    monkeypatch.setattr(cache.tools, "get_schedule", fake_schedule)
+    monkeypatch.setattr(cache, "_cache", None)
+    monkeypatch.setattr(cache, "_refresh_task", None)
+    monkeypatch.setattr(cache, "_last_on_demand", 0.0)
+    monkeypatch.setattr(cache, "_first_boot", False)
+    monkeypatch.setattr(cache, "_lock", asyncio.Lock())
+    monkeypatch.setattr(cache, "get_redis_client", lambda: None)
+
+    fake_tg_rules = SimpleNamespace(
+        get_rules_by_queue=lambda: {
+            31: [
+                {
+                    "id": 42,
+                    "tg_id": 888,
+                    "queue": 31,
+                    "event": "off",
+                    "lead_minutes": 120,
+                    "enabled": True,
+                }
+            ]
+        },
+        delete_all_for_user=AsyncMock(return_value=0),
+    )
+
+    sent_calls: list[tuple[int, str]] = []
+
+    async def fake_send(tg_id: int, text: str):
+        sent_calls.append((tg_id, text))
+
+    monkeypatch.setattr(tg_scheduler, "NOTIFY_BOT_ONLINE", True)
+    monkeypatch.setattr(tg_scheduler, "tg_rules", fake_tg_rules)
+    monkeypatch.setattr(tg_scheduler, "_send_raw", fake_send)
+    monkeypatch.setattr(tg_scheduler.stats_tracker, "record_push_event", MagicMock())
+
+    # 22:59 -> too early
+    res_early = asyncio.run(
+        tg_scheduler.check_and_notify_tg(datetime(2026, 11, 30, 22, 59, tzinfo=KYIV))
+    )
+    assert res_early["sent"] == 0
+    assert sent_calls == []
+
+    # 23:00 -> fires for tomorrow 01:00 off-event (120-min lead crossing midnight!)
+    res_due = asyncio.run(
+        tg_scheduler.check_and_notify_tg(datetime(2026, 11, 30, 23, 0, tzinfo=KYIV))
+    )
+    assert res_due["sent"] == 1
+    assert len(sent_calls) == 1
+    assert sent_calls[0][0] == 888
+    assert sent_calls[0][1] == "⚡ Через 2 год (завтра о 01:00) відключать світло — черга 3.1"
+
+
+def test_scheduler_does_not_fire_tomorrow_event_when_tomorrow_missing(monkeypatch):
+    from untils import cache, parser, tools
+
+    monkeypatch.setattr(tools, "today_str", lambda: "30.11.2026")
+    monkeypatch.setattr(parser, "CAN_CACHE", True)
+    today_q = {code: [0] * 48 for code in tools.EXPECTED_QUEUES}
+
+    async def fake_today_only():
+        return {"date": "30.11.2026", "queues": today_q, "days": {"30.11.2026": today_q}}
+
+    monkeypatch.setattr(cache.tools, "get_schedule", fake_today_only)
+    monkeypatch.setattr(cache, "_cache", None)
+    monkeypatch.setattr(cache, "_refresh_task", None)
+    monkeypatch.setattr(cache, "_last_on_demand", 0.0)
+    monkeypatch.setattr(cache, "_first_boot", False)
+    monkeypatch.setattr(cache, "_lock", asyncio.Lock())
+    monkeypatch.setattr(cache, "get_redis_client", lambda: None)
+
+    fake_tg_rules = SimpleNamespace(
+        get_rules_by_queue=lambda: {
+            31: [
+                {
+                    "id": 43,
+                    "tg_id": 889,
+                    "queue": 31,
+                    "event": "off",
+                    "lead_minutes": 120,
+                    "enabled": True,
+                }
+            ]
+        },
+        delete_all_for_user=AsyncMock(return_value=0),
+    )
+    send_mock = AsyncMock()
+    monkeypatch.setattr(tg_scheduler, "NOTIFY_BOT_ONLINE", True)
+    monkeypatch.setattr(tg_scheduler, "tg_rules", fake_tg_rules)
+    monkeypatch.setattr(tg_scheduler, "_send_raw", send_mock)
+    monkeypatch.setattr(tg_scheduler.stats_tracker, "record_push_event", MagicMock())
+
+    res = asyncio.run(
+        tg_scheduler.check_and_notify_tg(datetime(2026, 11, 30, 23, 0, tzinfo=KYIV))
+    )
+    assert res["sent"] == 0
+    send_mock.assert_not_awaited()
+

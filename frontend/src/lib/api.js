@@ -1,4 +1,12 @@
-import { fetchStatusFromZtoe, readCachedStatus } from './ztoe.js';
+import {
+  addOneDayDdMmYyyy,
+  fetchScheduleFromZtoe,
+  fetchStatusFromZtoe,
+  getTodayDateStr,
+  getTomorrowDateStr,
+  readCachedSchedule,
+  readCachedStatus,
+} from './ztoe.js';
 
 const apiBase =
   import.meta.env.API_BASE_PATH ||
@@ -156,6 +164,155 @@ export async function loadQueueStatus(queue) {
   if (cached?.length) return { data: cached, source: 'cache' };
 
   return { data: [], source: 'none' };
+}
+
+const EXACT_DATE_RE = /^\d{2}\.\d{2}\.\d{4}$/;
+
+function normalizeScheduleSlots(slots) {
+  if (!Array.isArray(slots)) return null;
+  if (slots.length === 48) return slots.map(Boolean);
+  if (slots.length === 24) return slots.flatMap((v) => [Boolean(v), Boolean(v)]);
+  return null;
+}
+
+function parseScheduleApiPayload(payload) {
+  if (!payload || !Array.isArray(payload.days)) {
+    return { today: null, tomorrow: null, days: [] };
+  }
+
+  const localTodayStr = getTodayDateStr();
+  const localTomorrowStr = getTomorrowDateStr();
+
+  let today = null;
+  let tomorrow = null;
+
+  for (const entry of payload.days) {
+    if (!entry || typeof entry.date !== 'string' || !EXACT_DATE_RE.test(entry.date)) continue;
+    if (!Array.isArray(entry.slots) || entry.slots.length !== 48) continue;
+
+    if (entry.is_today === true && !today) {
+      today = {
+        date: entry.date,
+        isToday: true,
+        slots: entry.slots.map(Boolean),
+      };
+    }
+  }
+
+  // Never show another day's data as today; only match today's explicit date if is_today was omitted.
+  if (!today) {
+    for (const entry of payload.days) {
+      if (
+        entry &&
+        entry.date === localTodayStr &&
+        entry.is_today !== false &&
+        Array.isArray(entry.slots) &&
+        entry.slots.length === 48
+      ) {
+        today = {
+          date: entry.date,
+          isToday: true,
+          slots: entry.slots.map(Boolean),
+        };
+        break;
+      }
+    }
+  }
+
+  const expectedTomorrow = today ? addOneDayDdMmYyyy(today.date) : localTomorrowStr;
+
+  for (const entry of payload.days) {
+    if (!entry || typeof entry.date !== 'string' || !EXACT_DATE_RE.test(entry.date)) continue;
+    if (!Array.isArray(entry.slots) || entry.slots.length !== 48) continue;
+    if (entry.is_today === true) continue;
+
+    if (expectedTomorrow && entry.date === expectedTomorrow && !tomorrow) {
+      tomorrow = {
+        date: entry.date,
+        isToday: false,
+        slots: entry.slots.map(Boolean),
+      };
+    }
+  }
+
+  const days = [];
+  if (today) days.push(today);
+  if (tomorrow) days.push(tomorrow);
+
+  return { today, tomorrow, days };
+}
+
+/**
+ * Завантажити графік на сьогодні (та, за наявності, на завтра) з REST-ендпоінта:
+ * GET /api/schedule?queue=31
+ */
+export async function fetchScheduleRest(queue, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const url = `${apiBase}/schedule?queue=${encodeURIComponent(queue ?? '')}`;
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      throw new Error(`Schedule request failed (${response.status})`);
+    }
+
+    const payload = await response.json();
+    return parseScheduleApiPayload(payload);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/*
+ * Роутер джерел багатоденного графіка:
+ * 1) REST /schedule (сьогодні + завтра, якщо опубліковано),
+ * 2) резервний gRPC / клієнтський ЖОЕ / локальний кеш через loadQueueStatus та ztoe.js.
+ */
+export async function loadQueueSchedule(queue) {
+  try {
+    const parsed = await fetchScheduleRest(queue);
+    if (parsed.today || parsed.tomorrow) {
+      return { ...parsed, source: 'api' };
+    }
+  } catch {
+    /* падаємо на резервні джерела */
+  }
+
+  // Fallback 1: існуючий gRPC (лише сьогодні) — через loadQueueStatus або напряму
+  try {
+    const grpcData = await fetchStatusGrpc(queue);
+    const normalized = normalizeScheduleSlots(grpcData);
+    if (normalized) {
+      const today = { date: getTodayDateStr(), isToday: true, slots: normalized };
+      return { today, tomorrow: null, days: [today], source: 'api' };
+    }
+  } catch {
+    /* падаємо на клієнтський парсинг ЖОЕ */
+  }
+
+  // Fallback 2: клієнтський парсинг сайту ЖОЕ (підтримує сьогодні + завтра)
+  try {
+    const ztoeSchedule = await fetchScheduleFromZtoe(queue);
+    if (ztoeSchedule.today || ztoeSchedule.tomorrow) {
+      return { ...ztoeSchedule, source: 'ztoe' };
+    }
+  } catch {
+    /* падаємо на кеш */
+  }
+
+  // Fallback 3: локальний кеш (сумісний зі старим форматом)
+  const cached = readCachedSchedule(queue);
+  if (cached.today || cached.tomorrow) {
+    return { ...cached, source: 'cache' };
+  }
+
+  return { today: null, tomorrow: null, days: [], source: 'none' };
 }
 
 // ── Address Search API ───────────────────────────────────────────────────────

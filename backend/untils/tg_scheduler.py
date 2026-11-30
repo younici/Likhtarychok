@@ -360,9 +360,41 @@ async def mark_notified(dedupe_key: str) -> None:
 
 async def fetch_queue_schedules(queue_code: int, today: date) -> list[tuple[date, list[int]]]:
     """
-    Fetch available daily schedules for `queue_code` (today, plus tomorrow if exposed).
+    Fetch available daily schedules for `queue_code` (today, plus tomorrow when valid).
     """
-    days: list[tuple[date, list[int]]] = []
+    tomorrow = today + timedelta(days=1)
+    today_str = today.strftime("%d.%m.%Y")
+
+    parse_days_fn = getattr(parser, "parse_days", None)
+    if callable(parse_days_fn):
+        try:
+            try:
+                raw_days = await parse_days_fn(queue_code, today=today_str)
+            except TypeError:
+                raw_days = await parse_days_fn(queue_code)
+        except Exception as exc:
+            log.error("tg_scheduler: parse_days failed for queue %s: %s", queue_code, exc)
+            raw_days = []
+
+        days: list[tuple[date, list[int]]] = []
+        seen_dates: set[date] = set()
+        for entry in raw_days or []:
+            if not isinstance(entry, dict):
+                continue
+            entry_date = _parse_dd_mm_yyyy(entry.get("date"))
+            slots = entry.get("slots")
+            if entry_date not in (today, tomorrow) or entry_date in seen_dates:
+                continue
+            if not slots:
+                continue
+            seen_dates.add(entry_date)
+            days.append((entry_date, list(slots)))
+
+        days.sort(key=lambda pair: pair[0])
+        return days
+
+    # Fallback if parser.parse_days is absent (e.g. monkeypatched in legacy tests)
+    days = []
     try:
         status_today = await parser.parse(queue_code)
     except Exception as exc:
@@ -370,17 +402,8 @@ async def fetch_queue_schedules(queue_code: int, today: date) -> list[tuple[date
         status_today = None
 
     if status_today:
-        schedule_date = today
-        cache_data = getattr(cache, "_cache", None)
-        if isinstance(cache_data, dict) and cache_data.get("date"):
-            parsed_date = _parse_dd_mm_yyyy(cache_data["date"])
-            cached_q = (cache_data.get("queues") or {}).get(str(queue_code))
-            if parsed_date is not None and cached_q == status_today:
-                schedule_date = parsed_date
-        days.append((schedule_date, status_today))
+        days.append((today, list(status_today)))
 
-    # Include tomorrow's schedule when exposed by parser/cache.
-    tomorrow = today + timedelta(days=1)
     get_tomorrow = getattr(parser, "parse_tomorrow", None) or getattr(
         cache, "get_tomorrow_cache", None
     )
@@ -388,7 +411,7 @@ async def fetch_queue_schedules(queue_code: int, today: date) -> list[tuple[date
         try:
             status_tomorrow = await get_tomorrow(queue_code)
             if status_tomorrow and all(d != tomorrow for d, _ in days):
-                days.append((tomorrow, status_tomorrow))
+                days.append((tomorrow, list(status_tomorrow)))
         except Exception as exc:
             log.debug("tg_scheduler: tomorrow schedule unavailable for queue %s: %s", queue_code, exc)
 

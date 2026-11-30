@@ -26,7 +26,9 @@ import untils.redis_db as redis_un
 from untils import notifier
 from untils import subcription
 from untils import cache
+from untils import parser
 from untils import addresses
+from untils import tg_announce
 from untils import tg_auth
 from untils import tg_rules
 from untils import tg_scheduler
@@ -108,6 +110,8 @@ async def lifespan(app: FastAPI):
     ]
 
     app.state.bg_tasks = [asyncio.create_task(task()) for task in tasks]
+    if notify_bot.BOT_ONLINE and tg_announce.is_announce_enabled():
+        app.state.bg_tasks.append(asyncio.create_task(tg_announce.run_announcement_once()))
     if CAN_CACHE:
         app.state.bg_tasks.append(asyncio.create_task(cache.warmup()))
     app.state.bg_tasks.append(asyncio.create_task(addresses.ensure_addresses_loaded()))
@@ -254,6 +258,18 @@ async def get_status(queue: str | None = None):
     queue_code = subcription.queue_code_from_input(queue)
     stats_tracker.record_graph_request(queue_code)
     return {"Status": await notifier.parse_status_for_queue(queue_code)}
+
+
+@app.get(f"{BASE_PATH}/schedule")
+async def get_schedule(queue: str | None = None):
+    queue_code = subcription.queue_code_from_input(queue)
+    stats_tracker.record_graph_request(queue_code)
+    try:
+        days = await parser.parse_days(queue_code)
+    except Exception as exc:
+        log.error("parse_days failed for queue %s: %s", queue_code, exc)
+        days = []
+    return {"queue": queue_code, "days": days}
 
 
 def _extract_grpc_web_message(raw: bytes) -> bytes:

@@ -4,15 +4,18 @@ import logging
 import os
 import re
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from urllib.parse import quote
 from bs4 import BeautifulSoup
+
+from untils.variebles import QUEUE_LABELS
 
 log = logging.getLogger(__name__)
 
 SITE_URL = "https://www.ztoe.com.ua/unhooking-search.php"
 SITE_URL_HTTP = "http://www.ztoe.com.ua/unhooking-search.php"
 SLOTS_PER_DAY = 48
+EXPECTED_QUEUES: frozenset[int] = frozenset(QUEUE_LABELS.keys())
 
 _LABEL_RE = re.compile(r"^\s*([1-6])\.([12])\s*$")
 _DATE_RE = re.compile(r"(\d{2})\.(\d{2})\.(\d{4})")
@@ -50,6 +53,41 @@ def today_str() -> str:
     """Current date in Kyiv as dd.mm.yyyy (format used on the ZTOE page)."""
     now = datetime.now(_KYIV_TZ) if _KYIV_TZ else datetime.now()
     return now.strftime("%d.%m.%Y")
+
+
+def parse_date_str(raw: str | None) -> date | None:
+    """Parse a dd.mm.yyyy date string into a datetime.date, or None if invalid."""
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        return datetime.strptime(raw.strip(), "%d.%m.%Y").date()
+    except ValueError:
+        return None
+
+
+def tomorrow_str(today: str | None = None) -> str:
+    """Tomorrow's date in Kyiv as dd.mm.yyyy (derived from today_str() when today is None)."""
+    base_str = today or today_str()
+    base_date = parse_date_str(base_str)
+    if base_date is None:
+        now = datetime.now(_KYIV_TZ) if _KYIV_TZ else datetime.now()
+        base_date = now.date()
+    return (base_date + timedelta(days=1)).strftime("%d.%m.%Y")
+
+
+def is_complete_day(queues: dict | None) -> bool:
+    """True iff all 12 expected queues are present with exactly 48 binary (0/1) slot entries."""
+    if not isinstance(queues, dict):
+        return False
+    for code in EXPECTED_QUEUES:
+        slots = queues.get(code)
+        if slots is None:
+            slots = queues.get(str(code))
+        if not isinstance(slots, (list, tuple)) or len(slots) != SLOTS_PER_DAY:
+            return False
+        if not all(isinstance(v, int) and not isinstance(v, bool) and v in (0, 1) for v in slots):
+            return False
+    return True
 
 
 def queue_to_index(n: int) -> int:
@@ -232,7 +270,7 @@ def _is_slot_cell(td) -> bool:
 
 
 def _row_cells(tr):
-    return tr.find_all("td", recursive=False) or tr.find_all("td")
+    return tr.find_all(["td", "th"], recursive=False) or tr.find_all(["td", "th"])
 
 
 def _find_schedule_table(soup):
@@ -251,43 +289,85 @@ def _find_schedule_table(soup):
     return candidates[0] if candidates else None
 
 
-def parse_schedule(html: str, target_date: str | None = None) -> dict | None:
+def _resolve_block_sizes(
+    header_blocks: list[tuple[str | None, int]],
+    total_slots: int,
+) -> list[int | None]:
+    num_days = len(header_blocks)
+    colspans = [cs for _, cs in header_blocks]
+
+    if all(cs == 0 for cs in colspans):
+        if total_slots == 24 * num_days:
+            return [24] * num_days
+        if total_slots == 48 * num_days:
+            return [48] * num_days
+        return [48] * num_days
+
+    if all(cs in (24, 48) for cs in colspans):
+        return list(colspans)
+
+    if all(cs not in (24, 48) for cs in colspans):
+        if total_slots == 48 * num_days:
+            return [48] * num_days
+        if total_slots == 24 * num_days:
+            return [24] * num_days
+
+    sizes: list[int | None] = []
+    for cs in colspans:
+        if cs in (24, 48):
+            sizes.append(cs)
+        elif cs == 0:
+            sizes.append(24 if (num_days == 1 and total_slots == 24) else 48)
+        else:
+            sizes.append(None)
+    return sizes
+
+
+def parse_schedule_days(html: str) -> dict[str, dict[int, list[int]]]:
     """
-    Parses the ZTOE page into
-        {"date": "dd.mm.yyyy" | None, "queues": {11: [0/1 * 48], ..., 62: [...]}}
-    Returns None when the schedule table can't be recognised.
+    Parses ALL day blocks from the ZTOE page keyed by their real dd.mm.yyyy date:
+        {"dd.mm.yyyy": {11: [0/1 * 48], ..., 62: [...]}}
+    24-hourly blocks are expanded to 48 half-hour slots. Malformed blocks are skipped.
+    Returns {} when the schedule table or dates cannot be recognised.
     """
     if not html:
-        return None
+        return {}
 
     soup = BeautifulSoup(html, "html.parser")
     table = _find_schedule_table(soup)
     if table is None:
         log.error("ztoe parse: schedule table not found")
-        return None
+        return {}
 
     # Dates in the header (one per day block of 48 or 24 slots).
-    dates: list[str] = []
-    header_colspans: list[int] = []
+    # Keep the last header row that contains dates so any banner row above is ignored.
+    header_blocks: list[tuple[str | None, int]] = []
     for tr in table.find_all("tr"):
         cells = _row_cells(tr)
         if any(_LABEL_RE.match(td.get_text(strip=True)) for td in cells):
             break
+        row_blocks: list[tuple[str | None, int]] = []
         for td in cells:
             m = _DATE_RE.search(td.get_text(strip=True))
             if m:
-                dates.append(m.group(0))
+                raw_date = m.group(0)
+                valid_date = raw_date if parse_date_str(raw_date) is not None else None
                 try:
-                    header_colspans.append(int(td.get("colspan") or 0))
+                    cs = int(td.get("colspan") or 0)
                 except (TypeError, ValueError):
-                    header_colspans.append(0)
+                    cs = 0
+                row_blocks.append((valid_date, cs))
+        if row_blocks:
+            header_blocks = row_blocks
 
-    target_date = target_date or today_str()
-    day_idx = dates.index(target_date) if target_date in dates else 0
-    date = dates[day_idx] if dates else None
-    num_days = max(1, len(dates))
+    if not header_blocks:
+        log.warning("ztoe parse: no dates found in schedule table header")
+        return {}
 
-    queues: dict[int, list[int]] = {}
+    num_days = len(header_blocks)
+    all_colspans_missing = all(cs == 0 for _, cs in header_blocks)
+    days: dict[str, dict[int, list[int]]] = {}
+
     for tr in table.find_all("tr"):
         cells = _row_cells(tr)
         label_pos = None
@@ -297,48 +377,146 @@ def parse_schedule(html: str, target_date: str | None = None) -> dict | None:
             if m:
                 label_pos = i
                 code = int(m.group(1)) * 10 + int(m.group(2))
-        if label_pos is None:
+        if label_pos is None or code is None:
             continue
 
         slots = [td for td in cells[label_pos + 1:] if _is_slot_cell(td)]
+        block_sizes = _resolve_block_sizes(header_blocks, len(slots))
 
-        # Determine slots per day: normally 48 (half-hour), fallback to 24 (hourly).
-        per_day = SLOTS_PER_DAY
-        if len(slots) == 24 * num_days or (
-            day_idx < len(header_colspans) and header_colspans[day_idx] == 24 and len(slots) >= 24
-        ):
-            per_day = 24
+        offset = 0
+        for day_idx, ((day_date, raw_cs), expected) in enumerate(zip(header_blocks, block_sizes)):
+            if expected is None:
+                log.warning(
+                    "ztoe parse: queue %s day %s has invalid block colspan=%s (total_slots=%s)",
+                    code,
+                    day_date,
+                    raw_cs,
+                    len(slots),
+                )
+                offset += max(0, raw_cs)
+                continue
 
-        start = day_idx * per_day
-        day_slots = slots[start:start + per_day]
-        if len(day_slots) != per_day:
-            log.error(
-                "ztoe parse: queue %s has %s slot cells, expected %s*n",
-                code,
-                len(slots),
-                per_day,
-            )
-            continue
+            if day_idx == num_days - 1:
+                day_slots = slots[offset:]
+                if all_colspans_missing and len(day_slots) == 24:
+                    expected = 24
+            else:
+                day_slots = slots[offset : offset + expected]
 
-        parsed_row = [0 if _cell_color(td) in _WHITE else 1 for td in day_slots]
-        if per_day == 24:
-            parsed_row = [v for v in parsed_row for _ in range(2)]
+            offset += expected
 
-        queues[code] = parsed_row
+            if len(day_slots) != expected:
+                log.warning(
+                    "ztoe parse: queue %s day %s has %s slot cells, expected %s",
+                    code,
+                    day_date,
+                    len(day_slots),
+                    expected,
+                )
+                continue
 
-    if not queues:
+            if day_date is None:
+                continue
+
+            parsed_row = [0 if _cell_color(td) in _WHITE else 1 for td in day_slots]
+            if expected == 24:
+                parsed_row = [v for v in parsed_row for _ in range(2)]
+
+            if len(parsed_row) != SLOTS_PER_DAY:
+                continue
+
+            days.setdefault(day_date, {})[code] = parsed_row
+
+    if not days:
         log.error("ztoe parse: no queues parsed")
+        return {}
+
+    return days
+
+
+def filter_valid_days(
+    raw_days: dict[str, dict[int, list[int]]] | None,
+    today: str | None = None,
+) -> dict[str, dict[int, list[int]]]:
+    """
+    Filter parsed schedule days to safe, valid dates:
+    - today: accepted if present with at least one valid 48-slot queue
+    - tomorrow (today + 1 in Europe/Kyiv): accepted ONLY if all 12 queues
+      parsed to exactly 48 slots; otherwise omitted.
+    Any other date is ignored.
+    """
+    if not raw_days:
+        return {}
+
+    today_key = today or today_str()
+    tomorrow_key = tomorrow_str(today_key)
+    valid: dict[str, dict[int, list[int]]] = {}
+
+    if today_key in raw_days:
+        today_queues = {
+            int(k): [1 if s else 0 for s in v]
+            for k, v in raw_days[today_key].items()
+            if isinstance(v, (list, tuple)) and len(v) == SLOTS_PER_DAY
+        }
+        if today_queues:
+            valid[today_key] = today_queues
+
+    if tomorrow_key in raw_days:
+        tomorrow_queues = {
+            int(k): [1 if s else 0 for s in v]
+            for k, v in raw_days[tomorrow_key].items()
+            if isinstance(v, (list, tuple)) and len(v) == SLOTS_PER_DAY
+        }
+        if is_complete_day(tomorrow_queues):
+            valid[tomorrow_key] = tomorrow_queues
+        else:
+            log.warning(
+                "ztoe parse: omitting incomplete tomorrow (%s) schedule (%d/12 queues)",
+                tomorrow_key,
+                len(tomorrow_queues),
+            )
+
+    ignored = [d for d in raw_days.keys() if d not in (today_key, tomorrow_key)]
+    if ignored:
+        log.warning(
+            "ztoe parse: ignoring unexpected schedule date(s) %s (today=%s, tomorrow=%s)",
+            ignored,
+            today_key,
+            tomorrow_key,
+        )
+
+    return valid
+
+
+def parse_schedule(html: str, target_date: str | None = None) -> dict | None:
+    """
+    Parses the ZTOE page for `target_date` (default: today in Europe/Kyiv) into
+        {"date": "dd.mm.yyyy", "queues": {11: [0/1 * 48], ..., 62: [...]}}
+    Returns None when the schedule table can't be recognised OR when `target_date`
+    is not present on the page (never falls back to another day's data).
+    """
+    days = parse_schedule_days(html)
+    if not days:
         return None
 
-    if date and date != target_date:
-        log.warning("ztoe parse: page has schedule for %s, today is %s", dates, target_date)
+    requested = target_date or today_str()
+    queues = days.get(requested)
+    if not queues:
+        log.warning(
+            "ztoe parse: page has schedule for %s, requested %s — refusing fallback to another day",
+            list(days.keys()),
+            requested,
+        )
+        return None
 
-    return {"date": date, "queues": queues}
+    return {"date": requested, "queues": queues}
 
 
 async def get_schedule() -> dict | None:
-    """Fetches and parses the ZTOE schedule using direct access with automatic fallbacks."""
+    """Fetches and parses the ZTOE schedule (today + valid tomorrow) with automatic fallbacks."""
     global _preferred_source, _last_direct_probe
+
+    today_key = today_str()
 
     for source in _ordered_sources():
         if source["is_direct"]:
@@ -349,23 +527,34 @@ async def get_schedule() -> dict | None:
             continue
 
         try:
-            parsed = await asyncio.to_thread(parse_schedule, html)
+            raw_days = await asyncio.to_thread(parse_schedule_days, html)
         except Exception as e:
             log.error("ztoe parse error [%s]: %r", source["name"], e)
-            parsed = None
+            raw_days = {}
 
-        if parsed and parsed.get("queues"):
+        valid_days = filter_valid_days(raw_days, today=today_key)
+        if valid_days:
+            today_queues = valid_days.get(today_key, {})
+            parsed = {
+                "date": today_key if today_queues else None,
+                "queues": today_queues,
+                "days": valid_days,
+            }
             if _preferred_source != source["name"]:
                 log.info(
-                    "ztoe schedule loaded via [%s] (date=%s, queues=%d)",
+                    "ztoe schedule loaded via [%s] (days=%s, today_queues=%d)",
                     source["name"],
-                    parsed.get("date"),
-                    len(parsed["queues"]),
+                    list(valid_days.keys()),
+                    len(today_queues),
                 )
             _preferred_source = source["name"]
             return parsed
 
-        log.warning("ztoe fetch [%s]: response did not contain a valid schedule table", source["name"])
+        log.warning(
+            "ztoe fetch [%s]: response did not contain a valid schedule for today/tomorrow (found=%s)",
+            source["name"],
+            list(raw_days.keys()),
+        )
 
     log.error("ztoe fetch: all schedule sources failed")
     return None

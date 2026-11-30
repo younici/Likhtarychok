@@ -39,15 +39,21 @@ function formatHalfHour(index) {
   return `${String(hours).padStart(2, '0')}:${minutes}`;
 }
 
-export default function ClockDial({ statuses = [], currentMinutes = 0, queueLabel = '' }) {
+export default function ClockDial({
+  statuses = [],
+  queueLabel = '',
+  isTomorrow = false,
+  dateLabel = '',
+}) {
   const [now, setNow] = useState(() => new Date());
   const [activeSlot, setActiveSlot] = useState(null);
 
-  // Update real-time seconds every 1000ms
+  // Update real-time seconds every 1000ms (only needed for today's live view)
   useEffect(() => {
+    if (isTomorrow) return undefined;
     const id = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [isTomorrow]);
 
   const totalSeconds = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
   const handAngleDeg = (totalSeconds / 86400) * 360;
@@ -59,8 +65,16 @@ export default function ClockDial({ statuses = [], currentMinutes = 0, queueLabe
   // Digital clock string
   const timeString = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
 
-  // Countdown to next state change
+  // Summary for tomorrow center display
+  const totalOffSlots = useMemo(
+    () => statuses.filter(Boolean).length,
+    [statuses]
+  );
+  const totalOffHours = (totalOffSlots * 0.5).toFixed(totalOffSlots % 2 === 0 ? 0 : 1);
+
+  // Countdown to next state change (today only)
   const countdownInfo = useMemo(() => {
+    if (isTomorrow) return null;
     if (!statuses || statuses.length === 0) {
       return { text: 'Дані завантажуються…', targetStatus: null };
     }
@@ -113,7 +127,7 @@ export default function ClockDial({ statuses = [], currentMinutes = 0, queueLabe
       time: timeFormatted,
       targetStatus: false,
     };
-  }, [statuses, currentSlotSafe, now]);
+  }, [statuses, currentSlotSafe, now, isTomorrow]);
 
   // Coordinates for clock hand
   const tip = polarToCartesian(CX, CY, 142, handAngleDeg);
@@ -145,10 +159,15 @@ export default function ClockDial({ statuses = [], currentMinutes = 0, queueLabe
   }, []);
 
   // Displayed selected or hovered slot
+  const hasInspectedSlot = isTomorrow ? activeSlot !== null : true;
   const inspectedSlot = activeSlot !== null ? activeSlot : currentSlotSafe;
-  const isInspectedCurrent = inspectedSlot === currentSlotSafe;
+  const isInspectedCurrent = !isTomorrow && inspectedSlot === currentSlotSafe;
   const inspectedIsOff = Boolean(statuses[inspectedSlot]);
   const inspectedRange = `${formatHalfHour(inspectedSlot)} – ${formatHalfHour(inspectedSlot + 1)}`;
+
+  const svgAriaLabel = isTomorrow
+    ? `Круговий циферблат графіка відключень на завтра${dateLabel ? ` (${dateLabel})` : ''} для черги ${queueLabel}`
+    : `Круговий циферблат графіка відключень черги ${queueLabel}`;
 
   return (
     <div className={styles.dialContainer}>
@@ -157,7 +176,7 @@ export default function ClockDial({ statuses = [], currentMinutes = 0, queueLabe
           className={styles.dialSvg}
           viewBox="0 0 360 360"
           role="img"
-          aria-label={`Круговий циферблат графіка відключень черги ${queueLabel}`}
+          aria-label={svgAriaLabel}
         >
           <defs>
             {/* Outage Amber-Coral gradient */}
@@ -215,8 +234,8 @@ export default function ClockDial({ statuses = [], currentMinutes = 0, queueLabe
               const e = endAngle - 0.35;
 
               const isHovered = activeSlot === idx;
-              const isPast = idx < currentSlotSafe;
-              const isCurrent = idx === currentSlotSafe;
+              const isPast = !isTomorrow && idx < currentSlotSafe;
+              const isCurrent = !isTomorrow && idx === currentSlotSafe;
 
               let rOuter = isOff ? R_OUTER_OFF : R_OUTER_ON;
               if (isHovered) rOuter += R_HOVER_EXTRA;
@@ -305,95 +324,130 @@ export default function ClockDial({ statuses = [], currentMinutes = 0, queueLabe
             strokeWidth="1"
           />
 
-          {/* Clock Hand / Real-time Needle */}
-          <g className={styles.clockHandGroup}>
-            {/* Dashed faint center guide */}
-            <line
-              x1={CX}
-              y1={CY}
-              x2={base.x.toFixed(2)}
-              y2={base.y.toFixed(2)}
-              stroke="rgba(95, 245, 203, 0.25)"
-              strokeWidth="1"
-              strokeDasharray="2 3"
-            />
-            {/* Luminous main needle */}
-            <line
-              x1={base.x.toFixed(2)}
-              y1={base.y.toFixed(2)}
-              x2={tip.x.toFixed(2)}
-              y2={tip.y.toFixed(2)}
-              stroke="url(#dial-hand-grad)"
-              strokeWidth="3.2"
-              strokeLinecap="round"
-              filter="url(#dial-glow)"
-            />
-            {/* Glow needle tip */}
-            <circle
-              cx={tip.x.toFixed(2)}
-              cy={tip.y.toFixed(2)}
-              r="4.5"
-              fill="var(--cyan)"
-              stroke="#07090f"
-              strokeWidth="2"
-              filter="url(#dial-glow)"
-            />
-          </g>
+          {/* Clock Hand / Real-time Needle (today only) */}
+          {!isTomorrow && (
+            <g className={styles.clockHandGroup}>
+              {/* Dashed faint center guide */}
+              <line
+                x1={CX}
+                y1={CY}
+                x2={base.x.toFixed(2)}
+                y2={base.y.toFixed(2)}
+                stroke="rgba(95, 245, 203, 0.25)"
+                strokeWidth="1"
+                strokeDasharray="2 3"
+              />
+              {/* Luminous main needle */}
+              <line
+                x1={base.x.toFixed(2)}
+                y1={base.y.toFixed(2)}
+                x2={tip.x.toFixed(2)}
+                y2={tip.y.toFixed(2)}
+                stroke="url(#dial-hand-grad)"
+                strokeWidth="3.2"
+                strokeLinecap="round"
+                filter="url(#dial-glow)"
+              />
+              {/* Glow needle tip */}
+              <circle
+                cx={tip.x.toFixed(2)}
+                cy={tip.y.toFixed(2)}
+                r="4.5"
+                fill="var(--cyan)"
+                stroke="#07090f"
+                strokeWidth="2"
+                filter="url(#dial-glow)"
+              />
+            </g>
+          )}
         </svg>
 
         {/* Central Overlay Box (Absolute Centered HTML for crisp typography) */}
-        <div className={styles.centerOverlay}>
-          <div className={styles.centerTime} title="Поточний точний час">
-            {timeString}
-          </div>
-
-          <div
-            className={`${styles.centerStatusBadge} ${
-              isCurrentOff ? styles.centerStatusOff : styles.centerStatusOn
-            }`}
-          >
-            <span className={styles.centerStatusDot} />
-            <span className={styles.centerStatusText}>
-              {isCurrentOff ? 'Без світла' : 'Є світло'}
-            </span>
-          </div>
-
-          {countdownInfo && (
-            <div className={styles.centerCountdown}>
-              <span className={styles.centerCountdownLabel}>{countdownInfo.label}</span>
-              <span className={styles.centerCountdownVal}>{countdownInfo.time}</span>
+        {isTomorrow ? (
+          <div className={styles.centerOverlay}>
+            <span className={styles.centerTomorrowEyebrow}>Завтра</span>
+            <div className={styles.centerTomorrowDate}>{dateLabel || '00:00–24:00'}</div>
+            <div
+              className={`${styles.centerTomorrowPill} ${
+                totalOffSlots === 0
+                  ? styles.centerTomorrowPillOk
+                  : styles.centerTomorrowPillOff
+              }`}
+            >
+              {totalOffSlots === 0 ? 'Без відключень' : `Без світла: ${totalOffHours} год`}
             </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className={styles.centerOverlay}>
+            <div className={styles.centerTime} title="Поточний точний час">
+              {timeString}
+            </div>
+
+            <div
+              className={`${styles.centerStatusBadge} ${
+                isCurrentOff ? styles.centerStatusOff : styles.centerStatusOn
+              }`}
+            >
+              <span className={styles.centerStatusDot} />
+              <span className={styles.centerStatusText}>
+                {isCurrentOff ? 'Без світла' : 'Є світло'}
+              </span>
+            </div>
+
+            {countdownInfo && (
+              <div className={styles.centerCountdown}>
+                <span className={styles.centerCountdownLabel}>{countdownInfo.label}</span>
+                <span className={styles.centerCountdownVal}>{countdownInfo.time}</span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Interactive bottom inspection bar */}
       <div className={styles.dialInspector}>
-        <div className={styles.dialInspectorLeft}>
-          <span className={styles.dialInspectorTag}>
-            {isInspectedCurrent ? 'Зараз' : 'Обраний слот'}:
-          </span>
-          <span className={styles.dialInspectorTime}>{inspectedRange}</span>
-        </div>
-        <div className={styles.dialInspectorRight}>
-          <span
-            className={`${styles.dialInspectorBadge} ${
-              inspectedIsOff ? styles.dialInspectorBadgeOff : styles.dialInspectorBadgeOn
-            }`}
-          >
-            {inspectedIsOff ? 'Відключення за графіком' : 'Світло є'}
-          </span>
-          {activeSlot !== null && (
-            <button
-              type="button"
-              className={styles.dialResetBtn}
-              onClick={() => setActiveSlot(null)}
-              title="Повернутися до поточного часу"
-            >
-              Скинути
-            </button>
-          )}
-        </div>
+        {hasInspectedSlot ? (
+          <>
+            <div className={styles.dialInspectorLeft}>
+              <span className={styles.dialInspectorTag}>
+                {isInspectedCurrent ? 'Зараз' : 'Обраний слот'}:
+              </span>
+              <span className={styles.dialInspectorTime}>{inspectedRange}</span>
+            </div>
+            <div className={styles.dialInspectorRight}>
+              <span
+                className={`${styles.dialInspectorBadge} ${
+                  inspectedIsOff ? styles.dialInspectorBadgeOff : styles.dialInspectorBadgeOn
+                }`}
+              >
+                {inspectedIsOff ? 'Відключення за графіком' : 'Світло є'}
+              </span>
+              {activeSlot !== null && (
+                <button
+                  type="button"
+                  className={styles.dialResetBtn}
+                  onClick={() => setActiveSlot(null)}
+                  title={isTomorrow ? 'Скинути вибір' : 'Повернутися до поточного часу'}
+                >
+                  Скинути
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className={styles.dialInspectorLeft}>
+              <span className={styles.dialInspectorTag}>
+                Натисніть на сектор, щоб перевірити час
+              </span>
+            </div>
+            <div className={styles.dialInspectorRight}>
+              <span className={styles.dialInspectorDateTag}>
+                {dateLabel ? `Завтра, ${dateLabel}` : 'Завтра'}
+              </span>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
