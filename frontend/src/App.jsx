@@ -7,11 +7,13 @@ import Faq from "./pages/Faq/Faq.jsx";
 import Privacy from "./pages/Privacy/Privacy.jsx";
 import Donate from "./pages/Donate/Donate.jsx";
 import AdmStats from "./pages/AdmStats/AdmStats.jsx";
+import TgSettings from "./pages/TgSettings/TgSettings.jsx";
 
 export default function App() {
   return (
     <BrowserRouter>
       <Routes>
+        <Route path="/tg" element={<TgSettings />} />
         <Route element={<Layout />}>
           <Route path="/" element={<Home />} />
           <Route path="/graph" element={<Graph />} />

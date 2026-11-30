@@ -1,12 +1,13 @@
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, field_validator
 import os
 
 from contextlib import asynccontextmanager
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi.responses import Response
 from dotenv import load_dotenv
@@ -26,6 +27,10 @@ from untils import notifier
 from untils import subcription
 from untils import cache
 from untils import addresses
+from untils import tg_auth
+from untils import tg_rules
+from untils import tg_scheduler
+from untils.variebles import QUEUE_LABELS
 import db.orm.utils as db
 
 import asyncio
@@ -57,17 +62,6 @@ VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    scheduler = AsyncIOScheduler()
-    if ONLINE:
-        scheduler.add_job(notifier.check_and_notify, "cron", minute="*/30")
-    else:
-        log.info("app started in offline mode")
-
-    if CAN_CACHE:
-        scheduler.add_job(cache.cache_loop, "cron", minute="*/5")
-        scheduler.add_job(addresses.sync_addresses_from_ztoe, "interval", hours=12)
-    scheduler.start()
-
     global DB_ONLINE
 
     if DB_ONLINE:
@@ -81,7 +75,7 @@ async def lifespan(app: FastAPI):
             DB_ONLINE = False
     else:
         log.info("db disabled, offline mode")
-    
+
     if REDIS_ONLINE:
         redis_client = await redis_un.init_redis()
         subcription.set_redis_client(redis_client)
@@ -90,6 +84,23 @@ async def lifespan(app: FastAPI):
             await stats_tracker.sync_stats_from_redis()
         except Exception as exc:
             log.warning(f"sync_stats_from_redis() failed: {exc}")
+
+    try:
+        await tg_rules.load_rules()
+    except Exception as exc:
+        log.warning(f"tg_rules.load_rules() failed: {exc}")
+
+    scheduler = AsyncIOScheduler()
+    if ONLINE:
+        scheduler.add_job(notifier.check_and_notify, "cron", minute="*/30")
+        scheduler.add_job(tg_scheduler.check_and_notify_tg, "cron", minute="*")
+    else:
+        log.info("app started in offline mode")
+
+    if CAN_CACHE:
+        scheduler.add_job(cache.cache_loop, "cron", minute="*/5")
+        scheduler.add_job(addresses.sync_addresses_from_ztoe, "interval", hours=12)
+    scheduler.start()
 
     tasks = [
         notify_bot.start_bot,
@@ -331,3 +342,91 @@ async def get_addresses_locations():
 @app.get("/addresses/meta")
 async def get_addresses_meta():
     return {"ok": True, **addresses.get_meta()}
+
+
+class TgRuleCreate(BaseModel):
+    queue: int
+    event: Literal["off", "on"]
+    lead_minutes: int = Field(ge=0, le=1440)
+    enabled: bool = True
+
+    @field_validator("queue", "lead_minutes", mode="before")
+    @classmethod
+    def _reject_bool_for_int(cls, v: Any) -> Any:
+        if isinstance(v, bool):
+            raise ValueError("must be an integer, not boolean")
+        return v
+
+
+class TgRuleUpdate(BaseModel):
+    queue: int | None = None
+    event: Literal["off", "on"] | None = None
+    lead_minutes: int | None = Field(default=None, ge=0, le=1440)
+    enabled: bool | None = None
+
+    @field_validator("queue", "lead_minutes", mode="before")
+    @classmethod
+    def _reject_bool_for_int(cls, v: Any) -> Any:
+        if isinstance(v, bool):
+            raise ValueError("must be an integer, not boolean")
+        return v
+
+
+@app.get(f"{BASE_PATH}/tg/rules")
+async def get_tg_rules(
+    tg_user: dict[str, Any] = Depends(tg_auth.get_current_tg_user),
+):
+    rules = await tg_rules.list_rules(int(tg_user["id"]))
+    return {
+        "rules": rules,
+        "max": tg_rules.MAX_RULES,
+        "queues": {str(code): label for code, label in QUEUE_LABELS.items()},
+    }
+
+
+@app.post(f"{BASE_PATH}/tg/rules")
+async def create_tg_rule(
+    payload: TgRuleCreate,
+    tg_user: dict[str, Any] = Depends(tg_auth.get_current_tg_user),
+):
+    try:
+        return await tg_rules.create_rule(
+            tg_id=int(tg_user["id"]),
+            queue_id=payload.queue,
+            event=payload.event,
+            lead_minutes=payload.lead_minutes,
+            enabled=payload.enabled,
+        )
+    except tg_rules.RuleLimitError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.put(f"{BASE_PATH}/tg/rules/{{rule_id}}")
+async def update_tg_rule(
+    rule_id: int,
+    payload: TgRuleUpdate,
+    tg_user: dict[str, Any] = Depends(tg_auth.get_current_tg_user),
+):
+    updates = payload.model_dump(exclude_unset=True)
+    if any(value is None for value in updates.values()):
+        raise HTTPException(status_code=422, detail="Rule fields cannot be null")
+    try:
+        updated = await tg_rules.update_rule(int(tg_user["id"]), rule_id, **updates)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    return updated
+
+
+@app.delete(f"{BASE_PATH}/tg/rules/{{rule_id}}")
+async def delete_tg_rule(
+    rule_id: int,
+    tg_user: dict[str, Any] = Depends(tg_auth.get_current_tg_user),
+):
+    deleted = await tg_rules.delete_rule(int(tg_user["id"]), rule_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    return {"ok": True}

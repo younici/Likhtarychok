@@ -1,4 +1,3 @@
-import asyncio
 import json
 import os
 import logging
@@ -67,56 +66,49 @@ async def load_subscriptions_from_storage(force_db: bool = False):
 async def save_all_to_redis():
     await subcription.save_all_to_redis()
 
-async def _send_telegram_notifications(text: str, queue: int | None = None):
+def _get_broadcast_tg_ids() -> list[int]:
+    try:
+        from untils import tg_rules
+    except Exception as exc:
+        log.warning("tg_rules unavailable for Telegram broadcast: %s", exc)
+        return []
+
+    if hasattr(tg_rules, "all_tg_ids"):
+        return sorted({int(uid) for uid in tg_rules.all_tg_ids()})
+
+    ids: set[int] = set()
+    for rules in (tg_rules.get_rules_by_queue() or {}).values():
+        for rule in rules or []:
+            tg_id = (rule or {}).get("tg_id")
+            if tg_id is not None:
+                ids.add(int(tg_id))
+    return sorted(ids)
+
+
+async def _send_telegram_notifications(text: str):
     if not NOTIFY_BOT_ONLINE:
-        log.info(f"\nbot online: {NOTIFY_BOT_ONLINE}\n")
+        log.info("Telegram broadcast skipped: NOTIFY_BOT_ONLINE is false")
         return 0, []
 
     try:
-        from bots.notifier_bot.untils.notifier import send_notify
+        from untils import tg_scheduler
     except Exception as exc:
-        log.warning("Telegram notifier unavailable: %s", exc)
+        log.warning("Telegram scheduler helper unavailable: %s", exc)
         return 0, [str(exc)]
 
-    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-
-    tg_subs = list(subcription.get_telegram_subs(queue))
-    log.info("tg subs for queue %s: %s", queue, tg_subs)
+    tg_ids = _get_broadcast_tg_ids()
+    log.info("Telegram broadcast recipients: %d", len(tg_ids))
     sent = 0
     errors: list[str] = []
 
-    for sub in tg_subs:
-        tg_id = (sub or {}).get("id") or (sub or {}).get("tg_id")
-        if tg_id is None:
-            continue
+    for tg_id in tg_ids:
+        status, err = await tg_scheduler.deliver_telegram_message(tg_id, text)
+        if status == "sent":
+            sent += 1
+        elif err:
+            errors.append(err)
 
-        for attempt in range(2):
-            try:
-                await send_notify(int(tg_id), text)
-                sent += 1
-                break
-            except TelegramRetryAfter as exc:
-                if attempt == 0:
-                    await asyncio.sleep(exc.retry_after + 1)
-                    continue
-                errors.append(f"{tg_id}: {exc}")
-            except TelegramForbiddenError as exc:
-                # user blocked the bot / deleted the chat - subscription is dead
-                log.warning("Telegram user %s unreachable, removing sub: %s", tg_id, exc)
-                await dbM.notify_delete_tg_sub(tg_id)
-                errors.append(f"{tg_id}: {exc}")
-            except TelegramBadRequest as exc:
-                if "chat not found" in str(exc).lower():
-                    await dbM.notify_delete_tg_sub(tg_id)
-                log.warning("Telegram notify failed for %s: %s", tg_id, exc)
-                errors.append(f"{tg_id}: {exc}")
-            except Exception as exc:
-                # transient error (network etc.) - keep the subscription
-                log.warning("Telegram notify failed for %s: %s", tg_id, exc)
-                errors.append(f"{tg_id}: {exc}")
-            break
-
-    log.info("tg sent: %s, errors: %s", sent, errors)
+    log.info("tg broadcast sent: %s, errors: %s", sent, errors)
     return sent, errors
 
 async def notify_all(title: str, message: str):
@@ -164,10 +156,7 @@ async def check_and_notify():
         _cleanup_notified(now.date())
 
         for queue_code in QUEUE_LABELS:
-            has_push = bool(subcription.push_subscriptions.get(queue_code))
-            has_tg = bool(subcription.telegram_subscriptions.get(queue_code))
-
-            if not has_push and not has_tg:
+            if not subcription.push_subscriptions.get(queue_code):
                 continue
 
             try:
@@ -280,17 +269,12 @@ async def send_push_all(title: str, body: str, queue: int):
             sent += 1
         except Exception as ex:
             log.warning("Push failed: %s", ex)
-    tg_sent, tg_errors = await _send_telegram_notifications(f"{title}\n{body}", target_queue)
-    stats_tracker.record_push_event(web_sent=sent, tg_sent=tg_sent, title=title, queue=target_queue)
-
-    if tg_errors:
-        log.warning("Telegram notify errors for queue %s: %s", target_queue, tg_errors)
+    stats_tracker.record_push_event(web_sent=sent, tg_sent=0, title=title, queue=target_queue)
 
     log.info(
-        "Notifications sent for queue %s: push=%s tg=%s",
+        "Web push notifications sent for queue %s: push=%s",
         subcription.queue_label(target_queue),
         sent,
-        tg_sent,
     )
 
 def send_notification(message: str, title: str):

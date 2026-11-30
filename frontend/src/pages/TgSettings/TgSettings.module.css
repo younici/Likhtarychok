@@ -1,0 +1,661 @@
+.page {
+  --tg-bg: var(--tg-theme-secondary-bg-color, var(--tg-theme-bg-color, #0f161e));
+  --tg-surface: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #17212b));
+  --tg-surface-alt: var(--tg-theme-bg-color, #1e2a36);
+  --tg-text: var(--tg-theme-text-color, #f5f5f5);
+  --tg-hint: var(--tg-theme-subtitle-text-color, var(--tg-theme-hint-color, #8e9ba8));
+  --tg-link: var(--tg-theme-link-color, #5ea5e6);
+  --tg-accent: var(--tg-theme-accent-text-color, var(--tg-theme-button-color, #5288c1));
+  --tg-btn-bg: var(--tg-theme-button-color, #5288c1);
+  --tg-btn-text: var(--tg-theme-button-text-color, #ffffff);
+  --tg-danger: var(--tg-theme-destructive-text-color, #ef5350);
+  --tg-sep: var(--tg-theme-section-separator-color, rgba(255, 255, 255, 0.1));
+  --tg-control-bg: rgba(255, 255, 255, 0.06);
+  --tg-switch-off: rgba(255, 255, 255, 0.2);
+
+  min-height: 100dvh;
+  background-color: var(--tg-bg);
+  color: var(--tg-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+  padding: max(14px, env(safe-area-inset-top)) 14px max(28px, env(safe-area-inset-bottom));
+  -webkit-tap-highlight-color: transparent;
+}
+
+.page[data-tg-scheme='light'] {
+  --tg-bg: var(--tg-theme-secondary-bg-color, #efeff4);
+  --tg-surface: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #ffffff));
+  --tg-surface-alt: var(--tg-theme-bg-color, #ffffff);
+  --tg-text: var(--tg-theme-text-color, #111827);
+  --tg-hint: var(--tg-theme-subtitle-text-color, var(--tg-theme-hint-color, #6b7280));
+  --tg-sep: var(--tg-theme-section-separator-color, rgba(0, 0, 0, 0.08));
+  --tg-control-bg: rgba(0, 0, 0, 0.05);
+  --tg-switch-off: rgba(0, 0, 0, 0.22);
+}
+
+.container {
+  width: 100%;
+  max-width: 520px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Header */
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 2px 4px;
+}
+
+.headerText {
+  min-width: 0;
+}
+
+.title {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--tg-text);
+}
+
+.subtitle {
+  margin-top: 3px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--tg-hint);
+}
+
+.counter {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background-color: var(--tg-surface);
+  border: 1px solid var(--tg-sep);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tg-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.counterFull {
+  color: var(--tg-danger);
+}
+
+/* Error Banner */
+.errorBanner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background-color: rgba(239, 83, 80, 0.14);
+  border: 1px solid rgba(239, 83, 80, 0.35);
+  color: var(--tg-danger);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.errorDismiss {
+  flex-shrink: 0;
+  color: inherit;
+  font-size: 14px;
+  padding: 2px 4px;
+  opacity: 0.85;
+}
+
+/* Rules List */
+.rulesList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ruleCard {
+  background-color: var(--tg-surface);
+  border: 1px solid var(--tg-sep);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: opacity 0.2s ease;
+}
+
+.ruleCardDisabled {
+  opacity: 0.72;
+}
+
+.ruleMain {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ruleTextBlock {
+  min-width: 0;
+  flex: 1;
+}
+
+.ruleSummary {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--tg-text);
+}
+
+.rulePausedTag {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tg-hint);
+}
+
+/* Switch toggle */
+.switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 48px;
+  height: 28px;
+  border-radius: 999px;
+  background-color: var(--tg-switch-off);
+  transition: background-color 0.2s ease;
+  padding: 3px;
+}
+
+.switchOn {
+  background-color: var(--tg-btn-bg);
+}
+
+.switch:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.switchThumb {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background-color: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  transform: translateX(0);
+  transition: transform 0.2s ease;
+}
+
+.switchOn .switchThumb {
+  transform: translateX(20px);
+}
+
+/* Rule Card Actions */
+.ruleActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--tg-sep);
+}
+
+.actionBtn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background-color: var(--tg-control-bg);
+  color: var(--tg-text);
+  font-size: 13px;
+  font-weight: 500;
+  transition: opacity 0.15s ease;
+}
+
+.actionBtn:active:not(:disabled) {
+  opacity: 0.72;
+}
+
+.actionBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.actionBtnDanger {
+  color: var(--tg-danger);
+}
+
+.actionIcon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+/* Add button bar */
+.addBar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.primaryBtn {
+  width: 100%;
+  min-height: 46px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background-color: var(--tg-btn-bg);
+  color: var(--tg-btn-text);
+  font-size: 15px;
+  font-weight: 600;
+  text-align: center;
+  transition: opacity 0.15s ease;
+}
+
+.primaryBtn:active:not(:disabled) {
+  opacity: 0.85;
+}
+
+.primaryBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.secondaryBtn,
+.secondaryLinkBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background-color: var(--tg-control-bg);
+  color: var(--tg-text);
+  font-size: 15px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.dangerBtn {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background-color: var(--tg-danger);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.limitHint {
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: center;
+  color: var(--tg-hint);
+}
+
+/* States: Loading, Empty, Outside Telegram, Error */
+.centerState {
+  min-height: 55dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.spinner {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 3px solid var(--tg-sep);
+  border-top-color: var(--tg-btn-bg);
+  animation: spin 0.75s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.stateText {
+  font-size: 14px;
+  color: var(--tg-hint);
+}
+
+.stateCard,
+.emptyCard {
+  background-color: var(--tg-surface);
+  border: 1px solid var(--tg-sep);
+  border-radius: 16px;
+  padding: 28px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.stateIcon {
+  font-size: 40px;
+  line-height: 1;
+}
+
+.stateTitle {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--tg-text);
+}
+
+.stateDescription {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--tg-hint);
+  max-width: 36ch;
+}
+
+.stateDescription code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background-color: var(--tg-control-bg);
+  color: var(--tg-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+}
+
+/* Skeleton Loader */
+.loadingList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.skeletonCard {
+  height: 94px;
+  border-radius: 14px;
+  background-color: var(--tg-surface);
+  border: 1px solid var(--tg-sep);
+  animation: pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* Add / Edit Form */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.formHeader {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.backLinkBtn {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--tg-link);
+  padding: 4px 0;
+}
+
+.section {
+  background-color: var(--tg-surface);
+  border: 1px solid var(--tg-sep);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fieldLabel {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tg-hint);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+/* Select */
+.selectWrap {
+  position: relative;
+}
+
+.select {
+  width: 100%;
+  appearance: none;
+  -webkit-appearance: none;
+  min-height: 44px;
+  padding: 10px 38px 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--tg-sep);
+  background-color: var(--tg-control-bg);
+  color: var(--tg-text);
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.select:focus {
+  outline: 2px solid var(--tg-btn-bg);
+  outline-offset: -1px;
+}
+
+.selectChevron {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--tg-hint);
+  font-size: 14px;
+}
+
+/* Segmented Control */
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background-color: var(--tg-control-bg);
+}
+
+.segmentBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tg-hint);
+  transition: background-color 0.18s ease, color 0.18s ease;
+  text-align: center;
+}
+
+.segmentBtnActive {
+  background-color: var(--tg-btn-bg);
+  color: var(--tg-btn-text);
+}
+
+/* Time Inputs */
+.timeGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.timeField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.timeLabel {
+  font-size: 13px;
+  color: var(--tg-hint);
+}
+
+.timeInput {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--tg-sep);
+  background-color: var(--tg-control-bg);
+  color: var(--tg-text);
+  font-size: 18px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeInput:focus {
+  outline: 2px solid var(--tg-btn-bg);
+  outline-offset: -1px;
+}
+
+.timeInput:disabled {
+  opacity: 0.45;
+}
+
+.fieldHint {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--tg-hint);
+}
+
+/* Quick presets */
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.presetChip {
+  min-height: 32px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background-color: var(--tg-control-bg);
+  border: 1px solid transparent;
+  color: var(--tg-text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.presetChipActive {
+  border-color: var(--tg-btn-bg);
+  color: var(--tg-accent);
+}
+
+/* Preview Card */
+.previewCard {
+  background-color: var(--tg-surface);
+  border: 1px solid var(--tg-sep);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.previewHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.previewTag {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tg-hint);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.previewQueue {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tg-accent);
+}
+
+.previewText {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--tg-text);
+}
+
+/* Fallback form buttons */
+.formActions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+/* Fallback confirm modal */
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 100;
+}
+
+.modalCard {
+  width: 100%;
+  max-width: 340px;
+  background-color: var(--tg-surface);
+  border: 1px solid var(--tg-sep);
+  border-radius: 16px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.modalTitle {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--tg-text);
+}
+
+.modalBody {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--tg-hint);
+}
+
+.modalActions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 6px;
+}

@@ -3,13 +3,24 @@ import os
 
 from datetime import datetime
 
-from sqlalchemy import inspect, select, text
+from sqlalchemy import inspect, insert, select, text
 
 from db.orm.base import Base
-from db.orm.models import Subscription, SupportAdmin, SupportBan, SupportTicket, SupportTicketMessage, TgSub
+from db.orm.models import (
+    Subscription,
+    SupportAdmin,
+    SupportBan,
+    SupportTicket,
+    SupportTicketMessage,
+    TgNotificationRule,
+    TgSub,
+)
 from db.orm.session import AsyncSessionLocal, db_available, engine
+from untils.variebles import QUEUE_LABELS
 
 log = logging.getLogger(__name__)
+
+TG_RULES_MIGRATION_KEY = "tg_rules_v1"
 
 _raw_admin_id = os.getenv("HELP_BASE_ADMIN_ID", "0") or "0"
 try:
@@ -27,6 +38,82 @@ async def init_db():
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_ensure_subscription_columns)
         await conn.run_sync(_ensure_support_tables)
+        await conn.run_sync(_migrate_tg_rules_v1)
+
+
+def _normalize_migration_queue(raw_queue) -> int:
+    try:
+        q = int(raw_queue)
+    except (TypeError, ValueError):
+        return 11
+    return q if q in QUEUE_LABELS else 11
+
+
+def _migrate_tg_rules_v1(sync_conn):
+    """One-time idempotent migration from tg_sub to tg_notification_rules."""
+    TgNotificationRule.__table__.create(sync_conn, checkfirst=True)
+    sync_conn.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                key TEXT PRIMARY KEY,
+                applied_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+    )
+
+    already_applied = sync_conn.execute(
+        text("SELECT 1 FROM schema_migrations WHERE key = :key"),
+        {"key": TG_RULES_MIGRATION_KEY},
+    ).first()
+    if already_applied:
+        return
+
+    inspector = inspect(sync_conn)
+    tables = set(inspector.get_table_names())
+    migrated_users = 0
+
+    if "tg_sub" in tables:
+        rows = sync_conn.execute(select(TgSub.tg_id, TgSub.queue_id)).all()
+        rules_to_insert = []
+        for tg_id, queue_id in rows:
+            if tg_id is None:
+                continue
+            q = _normalize_migration_queue(queue_id)
+            rules_to_insert.append(
+                {
+                    "tg_id": int(tg_id),
+                    "queue_id": q,
+                    "event": "off",
+                    "lead_minutes": 60,
+                    "enabled": True,
+                }
+            )
+            rules_to_insert.append(
+                {
+                    "tg_id": int(tg_id),
+                    "queue_id": q,
+                    "event": "on",
+                    "lead_minutes": 30,
+                    "enabled": True,
+                }
+            )
+            migrated_users += 1
+
+        if rules_to_insert:
+            sync_conn.execute(insert(TgNotificationRule), rules_to_insert)
+
+    sync_conn.execute(
+        text("INSERT INTO schema_migrations (key) VALUES (:key)"),
+        {"key": TG_RULES_MIGRATION_KEY},
+    )
+    log.info(
+        "Applied migration %s: migrated %d tg_sub rows into %d rules.",
+        TG_RULES_MIGRATION_KEY,
+        migrated_users,
+        migrated_users * 2,
+    )
 
 
 def _ensure_subscription_columns(sync_conn):

@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from untils import subcription
+from untils import tg_rules
 from untils.variebles import QUEUE_LABELS
 import untils.redis_db as redis_un
 import db.orm.utils as db_utils
@@ -830,7 +831,7 @@ async def get_full_stats() -> dict[str, Any]:
     db_stats = await get_db_stats()
 
     in_memory_push = len(subcription.get_push_subs())
-    in_memory_tg = sum(len(b) for b in subcription.telegram_subscriptions.values())
+    in_memory_tg = len(tg_rules.all_tg_ids())
 
     db_web = db_stats.get("tables", {}).get("subscriptions (web)", 0)
     db_tg = db_stats.get("tables", {}).get("tg_sub (telegram)", 0)
@@ -842,10 +843,11 @@ async def get_full_stats() -> dict[str, Any]:
     # Breakdown by queue
     queue_distribution: dict[str, dict[str, Any]] = {}
     subscribers_ranking_list: list[dict[str, Any]] = []
+    tg_rules_by_queue = tg_rules.get_rules_by_queue()
 
     for code, lbl in QUEUE_LABELS.items():
         w_count = len(subcription.get_push_subs(code))
-        t_count = len(subcription.get_telegram_subs(code))
+        t_count = len({r["tg_id"] for r in tg_rules_by_queue.get(code, [])})
         q_total = w_count + t_count
         pct = round((q_total / max(1, total_users)) * 100, 1)
 

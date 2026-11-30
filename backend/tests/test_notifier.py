@@ -109,3 +109,75 @@ def test_power_on_24_slots_not_triggered_before_half_hour():
         asyncio.run(notifier._process_queue_schedule(31, status, now))
 
         mock_send.assert_not_called()
+
+
+def test_send_push_all_does_not_send_telegram(monkeypatch):
+    """Web push send_push_all must only send web push and never touch Telegram."""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(notifier.subcription, "get_push_subs", lambda q=None: [])
+    stats_mock = MagicMock()
+    monkeypatch.setattr(notifier.stats_tracker, "record_push_event", stats_mock)
+    tg_mock = AsyncMock()
+    monkeypatch.setattr(notifier, "_send_telegram_notifications", tg_mock)
+
+    asyncio.run(notifier.send_push_all("Title", "Body", 31))
+
+    tg_mock.assert_not_awaited()
+    stats_mock.assert_called_once_with(web_sent=0, tg_sent=0, title="Title", queue=31)
+
+
+def test_notify_all_broadcasts_to_distinct_tg_rule_users(monkeypatch):
+    """Admin broadcast notify_all sends to distinct tg_ids from tg_rules."""
+    from unittest.mock import MagicMock
+    from untils import tg_rules, tg_scheduler
+
+    tg_rules.clear_cache()
+    monkeypatch.setattr(tg_rules.db_session, "db_available", lambda: False)
+    monkeypatch.setattr(tg_rules.redis_un, "get_redis_client", lambda: None)
+
+    asyncio.run(tg_rules.create_rule(202, 31, "off", 60))
+    asyncio.run(tg_rules.create_rule(202, 31, "on", 30))
+    asyncio.run(tg_rules.create_rule(101, 11, "off", 15, enabled=False))
+
+    monkeypatch.setattr(notifier, "NOTIFY_BOT_ONLINE", True)
+    monkeypatch.setattr(notifier.subcription, "get_push_subs", lambda q=None: [])
+    stats_mock = MagicMock()
+    monkeypatch.setattr(notifier.stats_tracker, "record_push_event", stats_mock)
+
+    sent_to: list[tuple[int, str]] = []
+
+    async def fake_send(tg_id: int, text: str):
+        sent_to.append((tg_id, text))
+
+    monkeypatch.setattr(tg_scheduler, "_send_raw", fake_send)
+
+    try:
+        res = asyncio.run(notifier.notify_all("Увага", "Тестове оголошення"))
+        assert res["sent"] == 0
+        assert res["tg_sent"] == 2
+        assert res["tg_errors"] == []
+        assert sent_to == [
+            (101, "Увага\nТестове оголошення"),
+            (202, "Увага\nТестове оголошення"),
+        ]
+        stats_mock.assert_called_once_with(web_sent=0, tg_sent=2, title="Увага")
+    finally:
+        tg_rules.clear_cache()
+
+
+def test_check_and_notify_only_parses_queues_with_web_push(monkeypatch):
+    """Web push check_and_notify does not parse queues that have no web push subs."""
+    parsed: list[int] = []
+
+    async def fake_parse(queue_code: int):
+        parsed.append(queue_code)
+        return [0] * 48
+
+    monkeypatch.setattr(notifier.subcription, "push_subscriptions", {31: [{"endpoint": "https://x"}]})
+    monkeypatch.setattr(notifier, "parse_status_for_queue", fake_parse)
+
+    asyncio.run(notifier.check_and_notify())
+    assert parsed == [31]
+
+

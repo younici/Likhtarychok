@@ -294,3 +294,162 @@ export async function unsubscribeWebPush(subscription) {
 
   return response.json();
 }
+
+// ── Telegram WebApp Notification Rules API ──────────────────────────────────
+
+export class TgApiError extends Error {
+  constructor(message, status = 0, detail = null) {
+    super(message);
+    this.name = 'TgApiError';
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+function resolveTgInitData(initData) {
+  if (typeof initData === 'string') return initData;
+  if (typeof window !== 'undefined') {
+    return window.Telegram?.WebApp?.initData || '';
+  }
+  return '';
+}
+
+function extractTgErrorDetail(data) {
+  if (!data || typeof data !== 'object') return null;
+  if (typeof data.detail === 'string') return data.detail;
+  if (Array.isArray(data.detail)) {
+    const msgs = data.detail
+      .map((item) => (typeof item === 'string' ? item : item?.msg))
+      .filter(Boolean);
+    if (msgs.length > 0) return msgs.join('; ');
+  }
+  if (typeof data.message === 'string') return data.message;
+  return null;
+}
+
+function formatTgErrorMessage(status, detail) {
+  if (status === 401) {
+    return 'Сесія Telegram недійсна або застаріла. Закрийте та відкрийте мінідодаток знову.';
+  }
+  if (status === 409) {
+    return detail || 'Досягнуто ліміт сповіщень (максимум 10 правил).';
+  }
+  if (status === 404) {
+    return 'Правило не знайдено. Можливо, його вже видалено.';
+  }
+  if (status === 422) {
+    return detail || 'Некоректні параметри правила. Перевірте введені дані.';
+  }
+  if (detail) return detail;
+  return `Помилка сервера (${status}). Спробуйте ще раз.`;
+}
+
+async function tgRulesRequest(path, { method = 'GET', body, initData, signal } = {}) {
+  const tgInitData = resolveTgInitData(initData);
+  const headers = {
+    Accept: 'application/json',
+    'X-Telegram-Init-Data': tgInitData,
+  };
+
+  const fetchOptions = {
+    method,
+    headers,
+    signal,
+  };
+
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    fetchOptions.body = JSON.stringify(body);
+  }
+
+  let response;
+  try {
+    response = await fetch(`${apiBase}${path}`, fetchOptions);
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    throw new TgApiError('Не вдалося з’єднатися з сервером. Перевірте інтернет-з’єднання.', 0);
+  }
+
+  let data = null;
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!response.ok) {
+    const detail = extractTgErrorDetail(data);
+    throw new TgApiError(formatTgErrorMessage(response.status, detail), response.status, detail);
+  }
+
+  return data;
+}
+
+/**
+ * Отримати список правил сповіщень Telegram-користувача, ліміт та довідник черг.
+ * GET /api/tg/rules
+ */
+export async function fetchTgRules(initData, signal) {
+  const data = await tgRulesRequest('/tg/rules', {
+    method: 'GET',
+    initData,
+    signal,
+  });
+
+  return {
+    rules: Array.isArray(data?.rules) ? data.rules : [],
+    max: Number.isFinite(Number(data?.max)) ? Number(data.max) : 10,
+    queues: data?.queues && typeof data.queues === 'object' ? data.queues : {},
+  };
+}
+
+/**
+ * Створити нове правило сповіщення.
+ * POST /api/tg/rules
+ */
+export async function createTgRule(payload, initData) {
+  const body = {
+    queue: Number(payload.queue),
+    event: payload.event,
+    lead_minutes: Number(payload.lead_minutes),
+    enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : true,
+  };
+
+  return tgRulesRequest('/tg/rules', {
+    method: 'POST',
+    body,
+    initData,
+  });
+}
+
+/**
+ * Оновити правило сповіщення (часткове або повне оновлення).
+ * PUT /api/tg/rules/{id}
+ */
+export async function updateTgRule(id, payload, initData) {
+  const body = {};
+  if (payload.queue !== undefined) body.queue = Number(payload.queue);
+  if (payload.event !== undefined) body.event = payload.event;
+  if (payload.lead_minutes !== undefined) body.lead_minutes = Number(payload.lead_minutes);
+  if (payload.enabled !== undefined) body.enabled = Boolean(payload.enabled);
+
+  return tgRulesRequest(`/tg/rules/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body,
+    initData,
+  });
+}
+
+/**
+ * Видалити правило сповіщення.
+ * DELETE /api/tg/rules/{id}
+ */
+export async function deleteTgRule(id, initData) {
+  return tgRulesRequest(`/tg/rules/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    initData,
+  });
+}
