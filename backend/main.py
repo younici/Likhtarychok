@@ -139,6 +139,30 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+_TG_NO_CACHE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, private, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+    "CDN-Cache-Control": "no-store",
+    "Cloudflare-CDN-Cache-Control": "no-store",
+    "Surrogate-Control": "no-store",
+}
+
+
+@app.middleware("http")
+async def prevent_tg_api_caching(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == f"{BASE_PATH}/tg" or path.startswith(f"{BASE_PATH}/tg/"):
+        for header, value in _TG_NO_CACHE_HEADERS.items():
+            response.headers[header] = value
+        existing_vary = response.headers.get("Vary", "")
+        vary_parts = [part.strip() for part in existing_vary.split(",") if part.strip()]
+        if not any(part.lower() == "x-telegram-init-data" for part in vary_parts):
+            vary_parts.append("X-Telegram-Init-Data")
+        response.headers["Vary"] = ", ".join(vary_parts)
+    return response
+
 @app.get(f"{BASE_PATH}/vapid_public_key")
 def vapid_key():
     return {"key": VAPID_PUBLIC_KEY}
@@ -420,6 +444,7 @@ async def create_tg_rule(
 
 
 @app.put(f"{BASE_PATH}/tg/rules/{{rule_id}}")
+@app.post(f"{BASE_PATH}/tg/rules/{{rule_id}}/update")
 async def update_tg_rule(
     rule_id: int,
     payload: TgRuleUpdate,
@@ -438,6 +463,7 @@ async def update_tg_rule(
 
 
 @app.delete(f"{BASE_PATH}/tg/rules/{{rule_id}}")
+@app.post(f"{BASE_PATH}/tg/rules/{{rule_id}}/delete")
 async def delete_tg_rule(
     rule_id: int,
     tg_user: dict[str, Any] = Depends(tg_auth.get_current_tg_user),

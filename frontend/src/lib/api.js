@@ -511,6 +511,7 @@ async function tgRulesRequest(path, { method = 'GET', body, initData, signal } =
   const fetchOptions = {
     method,
     headers,
+    cache: 'no-store',
     signal,
   };
 
@@ -542,6 +543,10 @@ async function tgRulesRequest(path, { method = 'GET', body, initData, signal } =
     throw new TgApiError(formatTgErrorMessage(response.status, detail), response.status, detail);
   }
 
+  if (method !== 'DELETE' && (!data || typeof data !== 'object')) {
+    throw new TgApiError('Сервер повернув некоректну відповідь. Спробуйте ще раз.', response.status);
+  }
+
   return data;
 }
 
@@ -550,7 +555,7 @@ async function tgRulesRequest(path, { method = 'GET', body, initData, signal } =
  * GET /api/tg/rules
  */
 export async function fetchTgRules(initData, signal) {
-  const data = await tgRulesRequest('/tg/rules', {
+  const data = await tgRulesRequest(`/tg/rules?_=${Date.now()}`, {
     method: 'GET',
     initData,
     signal,
@@ -584,7 +589,7 @@ export async function createTgRule(payload, initData) {
 
 /**
  * Оновити правило сповіщення (часткове або повне оновлення).
- * PUT /api/tg/rules/{id}
+ * POST /api/tg/rules/{id}/update
  */
 export async function updateTgRule(id, payload, initData) {
   const body = {};
@@ -593,8 +598,8 @@ export async function updateTgRule(id, payload, initData) {
   if (payload.lead_minutes !== undefined) body.lead_minutes = Number(payload.lead_minutes);
   if (payload.enabled !== undefined) body.enabled = Boolean(payload.enabled);
 
-  return tgRulesRequest(`/tg/rules/${encodeURIComponent(id)}`, {
-    method: 'PUT',
+  return tgRulesRequest(`/tg/rules/${encodeURIComponent(id)}/update`, {
+    method: 'POST',
     body,
     initData,
   });
@@ -602,11 +607,11 @@ export async function updateTgRule(id, payload, initData) {
 
 /**
  * Видалити правило сповіщення.
- * DELETE /api/tg/rules/{id}
+ * POST /api/tg/rules/{id}/delete
  */
 export async function deleteTgRule(id, initData) {
-  return tgRulesRequest(`/tg/rules/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
+  return tgRulesRequest(`/tg/rules/${encodeURIComponent(id)}/delete`, {
+    method: 'POST',
     initData,
   });
 }

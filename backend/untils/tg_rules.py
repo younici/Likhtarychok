@@ -340,6 +340,25 @@ def all_tg_ids() -> set[int]:
     return set(_rules_by_user.keys())
 
 
+async def _sync_from_redis_unlocked() -> None:
+    """Refresh in-memory rules from Redis when DB is disabled (caller holds _get_lock())."""
+    if db_session.db_available() and db_session.AsyncSessionLocal is not None:
+        return
+    if redis_un.get_redis_client() is None:
+        return
+    try:
+        raw_rules = await redis_un.load_tg_rules_raw()
+        loaded: list[dict[str, Any]] = []
+        for raw in raw_rules:
+            norm = _normalize_cached_rule(raw)
+            if norm is not None:
+                loaded.append(norm)
+        loaded.sort(key=lambda r: r["id"])
+        _replace_cache(loaded)
+    except Exception as exc:
+        log.warning("Failed to sync tg_rules from Redis: %s", exc)
+
+
 async def list_rules(tg_id: int) -> list[dict[str, Any]]:
     """Return all rules (enabled and disabled) belonging to tg_id."""
     uid = _validate_tg_id(tg_id)
@@ -357,6 +376,7 @@ async def list_rules(tg_id: int) -> list[dict[str, Any]]:
             _replace_user_in_cache(uid, rules)
             return [dict(r) for r in rules]
 
+        await _sync_from_redis_unlocked()
         user_bucket = _rules_by_user.get(uid, {})
         return [dict(r) for r in sorted(user_bucket.values(), key=lambda r: r["id"])]
 
@@ -398,15 +418,6 @@ async def create_rule(
                         enabled=en,
                     )
                     session.add(row)
-
-                    # Upsert tg_sub(tg_id) as user registry
-                    sub_res = await session.execute(select(TgSub).where(TgSub.tg_id == uid))
-                    sub_row = sub_res.scalar_one_or_none()
-                    if sub_row is None:
-                        session.add(TgSub(tg_id=uid, queue_id=q))
-                    else:
-                        sub_row.queue_id = q
-
                     await session.commit()
                     await session.refresh(row)
                     rule_dict = _row_to_dict(row)
@@ -417,6 +428,19 @@ async def create_rule(
                     await session.rollback()
                     raise
 
+                # Best-effort upsert of tg_sub(tg_id) user registry in an isolated transaction
+                try:
+                    sub_res = await session.execute(select(TgSub).where(TgSub.tg_id == uid))
+                    sub_row = sub_res.scalar_one_or_none()
+                    if sub_row is None:
+                        session.add(TgSub(tg_id=uid, queue_id=q))
+                    else:
+                        sub_row.queue_id = q
+                    await session.commit()
+                except Exception as exc:
+                    await session.rollback()
+                    log.warning("Best-effort tg_sub upsert failed for tg_id=%s: %s", uid, exc)
+
             _put_in_cache(rule_dict)
             if redis_un.get_redis_client() is not None:
                 try:
@@ -426,6 +450,7 @@ async def create_rule(
             return dict(rule_dict)
 
         # DB disabled: in-memory (+ optional Redis)
+        await _sync_from_redis_unlocked()
         current_count = len(_rules_by_user.get(uid, {}))
         if current_count >= MAX_RULES:
             raise RuleLimitError(f"Maximum of {MAX_RULES} notification rules per user reached")
@@ -512,6 +537,7 @@ async def update_rule(tg_id: int, rule_id: int, **fields: Any) -> dict[str, Any]
                     log.warning("Failed to mirror updated tg_rule to Redis: %s", exc)
             return dict(rule_dict)
 
+        await _sync_from_redis_unlocked()
         existing = _rules_by_id.get(rule_id)
         if existing is None or existing["tg_id"] != uid:
             return None
@@ -560,6 +586,7 @@ async def delete_rule(tg_id: int, rule_id: int) -> bool:
                     log.warning("Failed to delete tg_rule from Redis: %s", exc)
             return True
 
+        await _sync_from_redis_unlocked()
         existing = _rules_by_id.get(rule_id)
         if existing is None or existing["tg_id"] != uid:
             return False
@@ -605,6 +632,7 @@ async def delete_all_for_user(tg_id: int) -> int:
                     log.warning("Failed to delete user tg_rules from Redis: %s", exc)
             return len(db_ids)
 
+        await _sync_from_redis_unlocked()
         cached_ids = list(_rules_by_user.get(uid, {}).keys())
         for rid in cached_ids:
             _remove_from_cache(rid)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   TgApiError,
   createTgRule,
@@ -41,6 +41,10 @@ export default function TgSettings() {
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [pendingDeleteRule, setPendingDeleteRule] = useState(null);
+
+  const syncSeqRef = useRef(0);
+  const formSubmittingRef = useRef(false);
+  const busyIdsRef = useRef(new Set());
 
   // Set page title for /tg
   useEffect(() => {
@@ -133,26 +137,51 @@ export default function TgSettings() {
 
   // Fetch initial rules once Telegram initData is ready
   const loadRules = useCallback(async (initData, signal) => {
+    const reqSeq = ++syncSeqRef.current;
     setLoadingRules(true);
     setLoadError(null);
     setActionError('');
 
     try {
       const data = await fetchTgRules(initData, signal);
+      if (reqSeq !== syncSeqRef.current) return;
       setRules(data.rules);
       setMaxRules(data.max || 10);
       if (data.queues && Object.keys(data.queues).length > 0) {
         setQueues(data.queues);
       }
     } catch (err) {
-      if (err?.name === 'AbortError') return;
+      if (err?.name === 'AbortError' || reqSeq !== syncSeqRef.current) return;
       setLoadError({
         message: getFriendlyErrorMessage(err),
         isAuthError: err instanceof TgApiError && err.status === 401,
       });
     } finally {
-      if (!signal?.aborted) {
+      if (!signal?.aborted && reqSeq === syncSeqRef.current) {
         setLoadingRules(false);
+      }
+    }
+  }, []);
+
+  // Silent re-sync from server without flashing the loading skeleton
+  const refreshRules = useCallback(async (initData) => {
+    if (!initData) return;
+    const reqSeq = ++syncSeqRef.current;
+    try {
+      const data = await fetchTgRules(initData);
+      if (reqSeq !== syncSeqRef.current) return;
+      setRules(data.rules);
+      setMaxRules(data.max || 10);
+      if (data.queues && Object.keys(data.queues).length > 0) {
+        setQueues(data.queues);
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError' || reqSeq !== syncSeqRef.current) return;
+      if (err instanceof TgApiError && err.status === 401) {
+        setLoadError({
+          message: getFriendlyErrorMessage(err),
+          isAuthError: true,
+        });
       }
     }
   }, []);
@@ -165,6 +194,11 @@ export default function TgSettings() {
   }, [sdkState.status, sdkState.initData, loadRules]);
 
   const setRuleBusy = useCallback((id, busy) => {
+    if (busy) {
+      busyIdsRef.current.add(id);
+    } else {
+      busyIdsRef.current.delete(id);
+    }
     setBusyIds((prev) => {
       if (busy) return { ...prev, [id]: true };
       const next = { ...prev };
@@ -175,7 +209,9 @@ export default function TgSettings() {
 
   const handleToggleRule = useCallback(
     async (rule) => {
+      if (busyIdsRef.current.has(rule.id)) return;
       const nextEnabled = !rule.enabled;
+      syncSeqRef.current += 1;
       setActionError('');
       setRuleBusy(rule.id, true);
 
@@ -192,14 +228,17 @@ export default function TgSettings() {
           { enabled: nextEnabled },
           sdkState.initData,
         );
+        syncSeqRef.current += 1;
         setRules((prev) =>
           prev.map((item) =>
             item.id === rule.id ? { ...item, ...updated } : item,
           ),
         );
         triggerHaptic(sdkState.webApp, 'notification', 'success');
+        await refreshRules(sdkState.initData);
       } catch (err) {
         // Revert optimistic update
+        syncSeqRef.current += 1;
         setRules((prev) =>
           prev.map((item) =>
             item.id === rule.id ? { ...item, enabled: rule.enabled } : item,
@@ -215,6 +254,7 @@ export default function TgSettings() {
         } else if (err instanceof TgApiError && err.status === 404) {
           setRules((prev) => prev.filter((item) => item.id !== rule.id));
           setActionError(getFriendlyErrorMessage(err));
+          await refreshRules(sdkState.initData);
         } else {
           setActionError(getFriendlyErrorMessage(err));
         }
@@ -222,19 +262,24 @@ export default function TgSettings() {
         setRuleBusy(rule.id, false);
       }
     },
-    [sdkState.initData, sdkState.webApp, setRuleBusy],
+    [sdkState.initData, sdkState.webApp, setRuleBusy, refreshRules],
   );
 
   const executeDeleteRule = useCallback(
     async (rule) => {
+      if (busyIdsRef.current.has(rule.id)) return;
+      syncSeqRef.current += 1;
       setActionError('');
       setRuleBusy(rule.id, true);
 
       try {
         await deleteTgRule(rule.id, sdkState.initData);
+        syncSeqRef.current += 1;
         setRules((prev) => prev.filter((item) => item.id !== rule.id));
         triggerHaptic(sdkState.webApp, 'notification', 'success');
+        await refreshRules(sdkState.initData);
       } catch (err) {
+        syncSeqRef.current += 1;
         triggerHaptic(sdkState.webApp, 'notification', 'error');
         if (err instanceof TgApiError && err.status === 401) {
           setLoadError({
@@ -244,6 +289,7 @@ export default function TgSettings() {
         } else if (err instanceof TgApiError && err.status === 404) {
           setRules((prev) => prev.filter((item) => item.id !== rule.id));
           setActionError(getFriendlyErrorMessage(err));
+          await refreshRules(sdkState.initData);
         } else {
           setActionError(getFriendlyErrorMessage(err));
         }
@@ -251,7 +297,7 @@ export default function TgSettings() {
         setRuleBusy(rule.id, false);
       }
     },
-    [sdkState.initData, sdkState.webApp, setRuleBusy],
+    [sdkState.initData, sdkState.webApp, setRuleBusy, refreshRules],
   );
 
   const handleRequestDelete = useCallback(
@@ -302,6 +348,9 @@ export default function TgSettings() {
 
   const handleFormSubmit = useCallback(
     async (payload) => {
+      if (formSubmittingRef.current) return;
+      formSubmittingRef.current = true;
+      syncSeqRef.current += 1;
       setFormSubmitting(true);
       setFormError('');
 
@@ -312,6 +361,7 @@ export default function TgSettings() {
             payload,
             sdkState.initData,
           );
+          syncSeqRef.current += 1;
           setRules((prev) =>
             prev.map((item) =>
               item.id === view.rule.id ? { ...item, ...updated } : item,
@@ -322,12 +372,15 @@ export default function TgSettings() {
             { ...payload, enabled: true },
             sdkState.initData,
           );
+          syncSeqRef.current += 1;
           setRules((prev) => [...prev, created]);
         }
 
         triggerHaptic(sdkState.webApp, 'notification', 'success');
         setView({ mode: 'list', rule: null });
+        await refreshRules(sdkState.initData);
       } catch (err) {
+        syncSeqRef.current += 1;
         triggerHaptic(sdkState.webApp, 'notification', 'error');
 
         if (err instanceof TgApiError && err.status === 401) {
@@ -345,14 +398,19 @@ export default function TgSettings() {
           setRules((prev) => prev.filter((item) => item.id !== view.rule.id));
           setView({ mode: 'list', rule: null });
           setActionError(getFriendlyErrorMessage(err));
+          await refreshRules(sdkState.initData);
+        } else if (err instanceof TgApiError && err.status === 409) {
+          setFormError(getFriendlyErrorMessage(err));
+          await refreshRules(sdkState.initData);
         } else {
           setFormError(getFriendlyErrorMessage(err));
         }
       } finally {
+        formSubmittingRef.current = false;
         setFormSubmitting(false);
       }
     },
-    [view, sdkState.initData, sdkState.webApp],
+    [view, sdkState.initData, sdkState.webApp, refreshRules],
   );
 
   const limitReached = rules.length >= maxRules;

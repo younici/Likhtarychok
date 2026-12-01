@@ -490,6 +490,16 @@ async def check_and_notify_tg(now: datetime | None = None) -> dict:
         log.error("tg_scheduler: tg_rules unavailable: %s", exc)
         return {"sent": 0, "errors": [str(exc)]}
 
+    load_fn = getattr(rules_mod, "load_rules", None)
+    if callable(load_fn):
+        from db.orm import session as db_session
+
+        if db_session.db_available() or redis_db.get_redis_client() is not None:
+            try:
+                await load_fn()
+            except Exception as exc:
+                log.warning("tg_scheduler: load_rules() failed: %s", exc)
+
     raw_by_queue = rules_mod.get_rules_by_queue() or {}
     active_queues: dict[int, list[dict]] = {}
     for queue_key, rules in raw_by_queue.items():
