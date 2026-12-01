@@ -244,7 +244,7 @@ function parseScheduleApiPayload(payload) {
 
 /**
  * Завантажити графік на сьогодні (та, за наявності, на завтра) з REST-ендпоінта:
- * GET /api/schedule?queue=31
+ * POST /api/schedule?queue=31 (POST обходить кешування 200 OK на Cloudflare Edge)
  */
 export async function fetchScheduleRest(queue, timeoutMs = 12000) {
   const controller = new AbortController();
@@ -253,8 +253,13 @@ export async function fetchScheduleRest(queue, timeoutMs = 12000) {
   try {
     const url = `${apiBase}/schedule?queue=${encodeURIComponent(queue ?? '')}`;
     const response = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ queue: queue ?? '' }),
+      cache: 'no-store',
       signal: controller.signal,
     });
 
@@ -489,7 +494,7 @@ function formatTgErrorMessage(status, detail) {
     return 'Сесія Telegram недійсна або застаріла. Закрийте та відкрийте мінідодаток знову.';
   }
   if (status === 409) {
-    return detail || 'Досягнуто ліміт сповіщень (максимум 10 правил).';
+    return 'Досягнуто ліміт сповіщень (максимум 10 правил).';
   }
   if (status === 404) {
     return 'Правило не знайдено. Можливо, його вже видалено.';
@@ -552,11 +557,12 @@ async function tgRulesRequest(path, { method = 'GET', body, initData, signal } =
 
 /**
  * Отримати список правил сповіщень Telegram-користувача, ліміт та довідник черг.
- * GET /api/tg/rules
+ * POST /api/tg/rules/list (POST гарантує cf-cache-status: DYNAMIC під Cloudflare Cache Everything)
  */
 export async function fetchTgRules(initData, signal) {
-  const data = await tgRulesRequest(`/tg/rules?_=${Date.now()}`, {
-    method: 'GET',
+  const data = await tgRulesRequest('/tg/rules/list', {
+    method: 'POST',
+    body: {},
     initData,
     signal,
   });

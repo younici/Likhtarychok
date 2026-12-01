@@ -340,6 +340,22 @@ def test_schedule_endpoint_shape_and_legacy_endpoints_unchanged(monkeypatch):
     assert resp_dot.status_code == 200
     assert resp_dot.json()["queue"] == 31
 
+    # POST /api/schedule works with query param or JSON body (bypasses Cloudflare GET cache)
+    resp_post_q = client.post("/api/schedule?queue=31", json={"queue": "31"})
+    assert resp_post_q.status_code == 200
+    assert resp_post_q.json() == {
+        "queue": 31,
+        "days": [
+            {"date": "30.11.2026", "is_today": True, "slots": today_q[31]},
+            {"date": "01.12.2026", "is_today": False, "slots": tomorrow_q[31]},
+        ],
+    }
+
+    resp_post_body = client.post("/api/schedule", json={"queue": "3.1"})
+    assert resp_post_body.status_code == 200
+    assert resp_post_body.json()["queue"] == 31
+    assert recorded == [31, 31, 31, 31]
+
     # 2. Legacy /status and gRPC still return TODAY only
     status_resp = client.get("/api/status?queue=31")
     assert status_resp.status_code == 200

@@ -285,8 +285,17 @@ async def get_status(queue: str | None = None):
 
 
 @app.get(f"{BASE_PATH}/schedule")
-async def get_schedule(queue: str | None = None):
-    queue_code = subcription.queue_code_from_input(queue)
+@app.post(f"{BASE_PATH}/schedule")
+async def get_schedule(req: Request, queue: str | None = None):
+    raw_queue: Any = queue
+    if raw_queue is None and req.method == "POST":
+        try:
+            body = await req.json()
+            if isinstance(body, dict) and body.get("queue") is not None:
+                raw_queue = body.get("queue")
+        except Exception:
+            pass
+    queue_code = subcription.queue_code_from_input(raw_queue)
     stats_tracker.record_graph_request(queue_code)
     try:
         days = await parser.parse_days(queue_code)
@@ -413,6 +422,7 @@ class TgRuleUpdate(BaseModel):
 
 
 @app.get(f"{BASE_PATH}/tg/rules")
+@app.post(f"{BASE_PATH}/tg/rules/list")
 async def get_tg_rules(
     tg_user: dict[str, Any] = Depends(tg_auth.get_current_tg_user),
 ):

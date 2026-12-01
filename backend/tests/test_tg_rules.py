@@ -618,3 +618,66 @@ def test_redis_multi_worker_read_through_and_tg_sub_failure_isolation(monkeypatc
             assert count == 1
 
     asyncio.run(run_broken_tg_sub())
+
+
+def test_post_list_rules_and_versioned_webapp_url(monkeypatch):
+    from bots.notifier_bot.keyboards import webapp as webapp_kb
+
+    client = TestClient(main.app)
+    user_a = make_auth_header(8601)
+    user_b = make_auth_header(8602)
+
+    # Unauthenticated POST /api/tg/rules/list -> 401 with anti-cache headers
+    unauth = client.post("/api/tg/rules/list", json={})
+    assert unauth.status_code == 401
+    _assert_no_cache_tg_headers(unauth)
+
+    # User A creates 2 rules, User B creates 1 rule
+    r1 = client.post(
+        "/api/tg/rules",
+        headers=user_a,
+        json={"queue": 31, "event": "off", "lead_minutes": 60},
+    ).json()
+    r2 = client.post(
+        "/api/tg/rules",
+        headers=user_a,
+        json={"queue": 52, "event": "on", "lead_minutes": 15, "enabled": False},
+    ).json()
+    client.post(
+        "/api/tg/rules",
+        headers=user_b,
+        json={"queue": 11, "event": "off", "lead_minutes": 30},
+    )
+
+    # POST /api/tg/rules/list returns only User A's rules + metadata + anti-cache headers
+    listed_a = client.post("/api/tg/rules/list", headers=user_a, json={})
+    assert listed_a.status_code == 200
+    _assert_no_cache_tg_headers(listed_a)
+    body_a = listed_a.json()
+    assert [r["id"] for r in body_a["rules"]] == [r1["id"], r2["id"]]
+    assert body_a["max"] == 10
+    assert body_a["queues"] == {str(k): v for k, v in QUEUE_LABELS.items()}
+
+    # Versioned WebApp URL cache-buster tests
+    monkeypatch.delenv("TG_WEBAPP_URL", raising=False)
+    monkeypatch.delenv("TG_WEBAPP_VERSION", raising=False)
+    assert webapp_kb.get_webapp_url() == f"https://likhtarychok.org/tg?v={webapp_kb.DEFAULT_WEBAPP_VERSION}"
+    assert webapp_kb.DEFAULT_WEBAPP_VERSION == "3"
+
+    # Explicit TG_WEBAPP_URL without query still gets ?v=3
+    monkeypatch.setenv("TG_WEBAPP_URL", "https://likhtarychok.org/tg")
+    assert webapp_kb.get_webapp_url() == "https://likhtarychok.org/tg?v=3"
+
+    # Existing query string gets &v=<ver>
+    monkeypatch.setenv("TG_WEBAPP_URL", "https://likhtarychok.org/tg?src=bot")
+    monkeypatch.setenv("TG_WEBAPP_VERSION", "7")
+    assert webapp_kb.get_webapp_url() == "https://likhtarychok.org/tg?src=bot&v=7"
+
+    # Already-versioned URL does not duplicate v=
+    monkeypatch.setenv("TG_WEBAPP_URL", "https://likhtarychok.org/tg?v=99")
+    assert webapp_kb.get_webapp_url() == "https://likhtarychok.org/tg?v=99"
+
+    # Empty TG_WEBAPP_VERSION disables appending
+    monkeypatch.setenv("TG_WEBAPP_URL", "https://likhtarychok.org/tg")
+    monkeypatch.setenv("TG_WEBAPP_VERSION", "")
+    assert webapp_kb.get_webapp_url() == "https://likhtarychok.org/tg"

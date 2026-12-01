@@ -77,9 +77,26 @@ if [ -n "$STAGING" ]; then
   rsync -a "$STAGING"/ "$WEB_ROOT"/
   latest_js="$(ls "$STAGING"/assets/index-*.js 2>/dev/null | head -n 1 || true)"
   if [ -n "$latest_js" ]; then
+    latest_js_base="$(basename "$latest_js")"
+    for existing_js in "$WEB_ROOT"/assets/index-*.js; do
+      [ -e "$existing_js" ] || continue
+      if [ "$(basename "$existing_js")" != "$latest_js_base" ]; then
+        cp -f "$latest_js" "$existing_js"
+      fi
+    done
     for old_hash in index-DyMpqQ09.js index-DLPpvEJg.js index-BlyH1e81.js; do
-      if [ "$(basename "$latest_js")" != "$old_hash" ]; then
+      if [ "$latest_js_base" != "$old_hash" ]; then
         cp -f "$latest_js" "$WEB_ROOT/assets/$old_hash"
+      fi
+    done
+  fi
+  latest_css="$(ls "$STAGING"/assets/index-*.css 2>/dev/null | head -n 1 || true)"
+  if [ -n "$latest_css" ]; then
+    latest_css_base="$(basename "$latest_css")"
+    for existing_css in "$WEB_ROOT"/assets/index-*.css; do
+      [ -e "$existing_css" ] || continue
+      if [ "$(basename "$existing_css")" != "$latest_css_base" ]; then
+        cp -f "$latest_css" "$existing_css"
       fi
     done
   fi
