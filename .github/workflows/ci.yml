@@ -113,5 +113,5 @@ jobs:
             cd "$DEPLOY_PATH"
             [ "$(git rev-parse --abbrev-ref HEAD)" = "$DEPLOY_BRANCH" ] || { echo "server checkout is not on $DEPLOY_BRANCH"; exit 1; }
             git fetch origin "$DEPLOY_BRANCH"
-            git merge --ff-only "origin/$DEPLOY_BRANCH"
+            git reset --hard "origin/$DEPLOY_BRANCH"
             bash scripts/deploy.sh

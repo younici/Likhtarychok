@@ -25,7 +25,7 @@ current_branch="$(git rev-parse --abbrev-ref HEAD)"
 [ "$current_branch" = "$BRANCH" ] || die "server checkout is on '$current_branch', expected '$BRANCH'"
 prev_rev="$(git rev-parse HEAD)"
 git fetch origin "$BRANCH"
-git merge --ff-only "origin/$BRANCH"
+git reset --hard "origin/$BRANCH"
 new_rev="$(git rev-parse HEAD)"
 log "source: $prev_rev -> $new_rev"
 
