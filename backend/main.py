@@ -38,6 +38,7 @@ import db.orm.utils as db
 import asyncio
 import json
 import secrets
+import time
 
 import logging as log
 
@@ -53,8 +54,8 @@ BASE_PATH = "/api"
 ISDB = True
 
 DB_ONLINE = os.getenv("DB_ONLINE") == "true"
-NOTIFY_PASS = os.getenv("NOTIFY_PASS")
-ADMIN_STATS_PASSWORD = NOTIFY_PASS or os.getenv("ADMIN_STATS_PASSWORD") or "admstats123"
+NOTIFY_PASS = (os.getenv("NOTIFY_PASS") or "").strip() or None
+ADMIN_STATS_PASSWORD = (os.getenv("ADMIN_STATS_PASSWORD") or "").strip() or NOTIFY_PASS
 ONLINE = os.getenv("ONLINE", "false").lower() == "true"
 REDIS_ONLINE = os.getenv("REDIS_ONLINE", "true").lower() == "true"
 CAN_CACHE = os.getenv("CAN_CACHE", "true").lower() == "true"
@@ -131,13 +132,57 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+_DEFAULT_CORS_ORIGINS = [
+    "https://likhtarychok.org",
+    "https://www.likhtarychok.org",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+_raw_cors_origins = os.getenv("CORS_ORIGINS", "")
+CORS_ORIGINS = [
+    origin.strip() for origin in _raw_cors_origins.split(",") if origin.strip()
+] or _DEFAULT_CORS_ORIGINS
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Telegram-Init-Data", "X-Admin-Password", "X-Grpc-Web"],
 )
+
+_RATE_LIMIT_BUCKETS: dict[tuple[str, str], list[float]] = {}
+_RATE_LIMIT_MAX_KEYS = 4096
+
+
+def _check_rate_limit(bucket: str, ip: str, limit: int = 10, window_seconds: int = 60) -> bool:
+    """Enforce a sliding-window per-IP rate limit in memory."""
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    key = (bucket, ip)
+
+    timestamps = [ts for ts in _RATE_LIMIT_BUCKETS.get(key, ()) if ts > cutoff]
+    if not timestamps and key in _RATE_LIMIT_BUCKETS:
+        del _RATE_LIMIT_BUCKETS[key]
+
+    if len(timestamps) >= limit:
+        _RATE_LIMIT_BUCKETS[key] = timestamps
+        return False
+
+    if key not in _RATE_LIMIT_BUCKETS and len(_RATE_LIMIT_BUCKETS) >= _RATE_LIMIT_MAX_KEYS:
+        stale_keys = [
+            k for k, vals in _RATE_LIMIT_BUCKETS.items()
+            if not any(ts > cutoff for ts in vals)
+        ]
+        for k in stale_keys:
+            del _RATE_LIMIT_BUCKETS[k]
+        if len(_RATE_LIMIT_BUCKETS) >= _RATE_LIMIT_MAX_KEYS:
+            del _RATE_LIMIT_BUCKETS[next(iter(_RATE_LIMIT_BUCKETS))]
+
+    timestamps.append(now)
+    _RATE_LIMIT_BUCKETS[key] = timestamps
+    return True
+
 
 _TG_NO_CACHE_HEADERS = {
     "Cache-Control": "no-store, no-cache, must-revalidate, private, max-age=0",
@@ -152,10 +197,28 @@ _TG_NO_CACHE_HEADERS = {
 @app.middleware("http")
 async def prevent_tg_api_caching(request: Request, call_next):
     response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
     path = request.url.path
-    if path == f"{BASE_PATH}/tg" or path.startswith(f"{BASE_PATH}/tg/"):
+    is_tg_path = path == f"{BASE_PATH}/tg" or path.startswith(f"{BASE_PATH}/tg/")
+    is_no_cache_path = (
+        path.startswith(f"{BASE_PATH}/admin/")
+        or path.startswith(f"{BASE_PATH}{BASE_PATH}/admin/")
+        or path.startswith("/admin/")
+        or path == f"{BASE_PATH}/stats"
+        or path.startswith(f"{BASE_PATH}/stats/")
+        or path == "/stats"
+        or path.startswith("/stats/")
+        or path == f"{BASE_PATH}/notify"
+        or path.startswith(f"{BASE_PATH}/notify/")
+    )
+
+    if is_tg_path or is_no_cache_path:
         for header, value in _TG_NO_CACHE_HEADERS.items():
             response.headers[header] = value
+
+    if is_tg_path:
         existing_vary = response.headers.get("Vary", "")
         vary_parts = [part.strip() for part in existing_vary.split(",") if part.strip()]
         if not any(part.lower() == "x-telegram-init-data" for part in vary_parts):
@@ -171,19 +234,33 @@ def vapid_key():
 async def subscribe(req: Request):
     data = await req.json()
 
-    sub = data.get("subscription")
+    sub = data.get("subscription") if isinstance(data, dict) else None
     if not isinstance(sub, dict):
         return {"ok": False, "msg": "Invalid subscription data"}
 
     queue = subcription.queue_code_from_input(data.get("queue"))
 
     endpoint = sub.get("endpoint")
-    keys = sub.get("keys", {})
+    keys = sub.get("keys")
+    if not isinstance(keys, dict):
+        return Response(
+            content=json.dumps({"ok": False, "msg": "Invalid subscription data"}),
+            status_code=400,
+            media_type="application/json",
+        )
     p256dh = keys.get("p256dh")
     auth = keys.get("auth")
 
-    if not endpoint or not p256dh or not auth:
-        return {"ok": False, "msg": "Invalid subscription data"}
+    if (
+        not subcription.is_valid_push_endpoint(endpoint)
+        or not subcription.is_valid_push_key(p256dh)
+        or not subcription.is_valid_push_key(auth)
+    ):
+        return Response(
+            content=json.dumps({"ok": False, "msg": "Invalid subscription data"}),
+            status_code=400,
+            media_type="application/json",
+        )
 
     sub_push = {
         "endpoint": endpoint,
@@ -231,23 +308,64 @@ async def unsubscribe(req: Request):
 
 @app.post(f"{BASE_PATH}/notify")
 async def notify(req: Request):
-    body: dict[str, Any] = await req.json()
+    client_ip = req.client.host if req.client else "unknown"
+    if not _check_rate_limit("notify", client_ip, limit=10, window_seconds=60):
+        return Response(
+            content=json.dumps({"ok": False, "msg": "Too many requests"}),
+            status_code=429,
+            media_type="application/json",
+        )
+
+    if not NOTIFY_PASS:
+        return Response(
+            content=json.dumps({"ok": False, "msg": "Notify service is not configured"}),
+            status_code=503,
+            media_type="application/json",
+        )
+
+    try:
+        body: dict[str, Any] = await req.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
     message = body.get("message")
     title = body.get("title")
 
-    if NOTIFY_PASS != body.get("pass"):
-        return {"msg": "incorrect password"}
+    if not secrets.compare_digest(
+        str(body.get("pass") or "").encode("utf-8"),
+        NOTIFY_PASS.encode("utf-8"),
+    ):
+        return Response(
+            content=json.dumps({"ok": False, "msg": "incorrect password"}),
+            status_code=401,
+            media_type="application/json",
+        )
 
     return await notifier.notify_all(title=title, message=message)
+
 
 @app.post(f"{BASE_PATH}/admin/stats")
 @app.post(f"{BASE_PATH}{BASE_PATH}/admin/stats")
 @app.post("/admin/stats")
 @app.post(f"{BASE_PATH}/stats")
 @app.post("/stats")
-@app.get(f"{BASE_PATH}/admin/stats")
-@app.get("/admin/stats")
 async def get_admin_stats(req: Request):
+    client_ip = req.client.host if req.client else "unknown"
+    if not _check_rate_limit("admin_stats", client_ip, limit=10, window_seconds=60):
+        return Response(
+            content=json.dumps({"ok": False, "error": "Too many requests"}),
+            status_code=429,
+            media_type="application/json",
+        )
+
+    if not NOTIFY_PASS and not ADMIN_STATS_PASSWORD:
+        return Response(
+            content=json.dumps({"ok": False, "error": "Admin stats password is not configured"}),
+            status_code=503,
+            media_type="application/json",
+        )
+
     password = None
     try:
         body = await req.json()
@@ -259,11 +377,13 @@ async def get_admin_stats(req: Request):
     if not password:
         password = req.headers.get("x-admin-password")
 
-    given_pass = str(password or "")
+    given_pass = str(password or "").encode("utf-8")
     is_valid = False
-    if NOTIFY_PASS and secrets.compare_digest(given_pass, str(NOTIFY_PASS)):
+    if NOTIFY_PASS and secrets.compare_digest(given_pass, str(NOTIFY_PASS).encode("utf-8")):
         is_valid = True
-    elif ADMIN_STATS_PASSWORD and secrets.compare_digest(given_pass, str(ADMIN_STATS_PASSWORD)):
+    elif ADMIN_STATS_PASSWORD and secrets.compare_digest(
+        given_pass, str(ADMIN_STATS_PASSWORD).encode("utf-8")
+    ):
         is_valid = True
 
     if not password or not is_valid:

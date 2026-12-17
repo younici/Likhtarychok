@@ -1,13 +1,14 @@
+import asyncio
 import json
 import os
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from pywebpush import webpush, WebPushException
 import requests
 
 import untils.db_untils as dbM
-from untils.parser import parse
+from untils.parser import parse, parse_tomorrow
 from untils import subcription
 from untils import stats_tracker
 from untils.variebles import QUEUE_LABELS
@@ -21,8 +22,13 @@ log = logging.getLogger(__name__)
 notified_slots = set()
 
 def _cleanup_notified(current_date):
-    prefix = current_date.strftime("%Y-%m-%d")
-    stale = [key for key in notified_slots if not key.startswith(prefix)]
+    today_prefix = current_date.strftime("%Y-%m-%d")
+    tomorrow_prefix = (current_date + timedelta(days=1)).strftime("%Y-%m-%d")
+    stale = [
+        key
+        for key in notified_slots
+        if not (key.startswith(today_prefix) or key.startswith(tomorrow_prefix))
+    ]
     for key in stale:
         notified_slots.discard(key)
 
@@ -59,6 +65,14 @@ async def parse_status_for_queue(queue_code: int):
     except Exception as exc:
         log.error("parse failed for queue %s, %s: %s", queue_code, label, exc)
         return []
+
+async def parse_tomorrow_for_queue(queue_code: int):
+    label = subcription.queue_label(queue_code)
+    try:
+        return await parse_tomorrow(queue_code)
+    except Exception as exc:
+        log.error("parse_tomorrow failed for queue %s, %s: %s", queue_code, label, exc)
+        return None
 
 async def load_subscriptions_from_storage(force_db: bool = False):
     await subcription.load_subscriptions_from_storage(force_db=force_db)
@@ -123,11 +137,13 @@ async def notify_all(title: str, message: str):
         endpoint = sub.get("endpoint", "")
 
         try:
-            webpush(
+            await asyncio.to_thread(
+                webpush,
                 subscription_info=sub,
                 data=json.dumps({"title": title, "body": message}),
                 vapid_private_key=VAPID_PRIVATE_KEY,
                 vapid_claims={"sub": "mailto:kostantinreksa@gmail.com"},
+                timeout=10,
             )
             sent += 1
 
@@ -166,12 +182,25 @@ async def check_and_notify():
                 log.error("Failed to parse queue %s: %s", queue_code, parse_err)
                 continue
 
-            await _process_queue_schedule(queue_code, status, now)
+            tomorrow_status = None
+            if now.hour >= 23:
+                try:
+                    tomorrow_status = await parse_tomorrow_for_queue(queue_code)
+                except Exception as parse_err:
+                    log.error("Failed to parse tomorrow queue %s: %s", queue_code, parse_err)
+                    tomorrow_status = None
+
+            await _process_queue_schedule(queue_code, status, now, tomorrow_status=tomorrow_status)
 
     except Exception as e:
         log.error("check_and_notify failed: %s", e)
 
-async def _process_queue_schedule(queue: int, status: list[int] | None, now: datetime):
+async def _process_queue_schedule(
+    queue: int,
+    status: list[int] | None,
+    now: datetime,
+    tomorrow_status: list[int] | None = None,
+):
     if not status:
         return
 
@@ -223,6 +252,33 @@ async def _process_queue_schedule(queue: int, status: list[int] | None, now: dat
                         queue=queue,
                     )
                     notified_slots.add(on_slot_id)
+
+        if tomorrow_status and len(tomorrow_status) >= 1 and current_slot >= 46:
+            tomorrow_date = (now + timedelta(days=1)).date()
+            s47 = int(bool(status[47]))
+            t0 = int(bool(tomorrow_status[0]))
+            if (
+                (current_slot == 46 and int(bool(status[46])) == 0 and s47 == 0 and t0 == 1)
+                or (current_slot == 47 and s47 == 0 and t0 == 1)
+            ):
+                slot_id = _slot_key(tomorrow_date, queue, 0, 0)
+                if slot_id not in notified_slots:
+                    await send_push_all(
+                        title="Скоро відключать світло",
+                        body=f"По графіку (черга {queue_lbl}) світло відключать в 00:00.",
+                        queue=queue,
+                    )
+                    notified_slots.add(slot_id)
+
+            if current_slot == 47 and s47 == 1 and t0 == 0:
+                on_slot_id = f"{_slot_key(tomorrow_date, queue, 0, 0)}-on"
+                if on_slot_id not in notified_slots:
+                    await send_push_all(
+                        title="Скоро увімкнуть світло",
+                        body=f"Світло увімкнуть через пів години у 00:00 по черзі {queue_lbl}.",
+                        queue=queue,
+                    )
+                    notified_slots.add(on_slot_id)
         return
 
     current_hour = now.hour
@@ -256,17 +312,28 @@ async def send_push_all(title: str, body: str, queue: int):
 
     sent = 0
     for raw in subs:
+        endpoint = ""
         try:
             sub = subcription.normalize_subscription(raw)
             if not sub:
                 continue
-            webpush(
+            endpoint = sub.get("endpoint", "")
+            await asyncio.to_thread(
+                webpush,
                 subscription_info=sub,
                 data=json.dumps({"title": title, "body": body}),
                 vapid_private_key=VAPID_PRIVATE_KEY,
                 vapid_claims={"sub": "mailto:kostantinreksa@gmail.com"},
+                timeout=10,
             )
             sent += 1
+        except WebPushException as ex:
+            status_code = getattr(getattr(ex, "response", None), "status_code", None)
+            log.warning("Push failed for %s...: %s (status=%s)", endpoint[:80], ex, status_code)
+
+            if status_code in (404, 410):
+                await dbM.notify_delete_web_sub(endpoint)
+                continue
         except Exception as ex:
             log.warning("Push failed: %s", ex)
     stats_tracker.record_push_event(web_sent=sent, tg_sent=0, title=title, queue=target_queue)

@@ -60,7 +60,7 @@ async def cmd_add_admin(message: Message, **_):
 
 @router.message(Command("del_admin"))
 @_require_admin
-async def cmd_del_admin(msg: Message):
+async def cmd_del_admin(msg: Message, **_):
   parts = msg.text.split(maxsplit=1)
   if len(parts) < 2:
     await msg.answer("Використання: /del_admin <tg_id>")

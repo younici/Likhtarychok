@@ -818,7 +818,7 @@ async def get_db_stats() -> dict[str, Any]:
             }
     except Exception as e:
         log.warning("get_db_stats error: %s", e)
-        return {"status": "error", "error": str(e), "tables": {}}
+        return {"status": "error", "error": "Database error", "tables": {}}
 
 
 async def get_full_stats() -> dict[str, Any]:

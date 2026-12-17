@@ -1,7 +1,9 @@
+import ipaddress
 import json
 import re
 import logging
 from typing import Dict, List, Tuple, Optional, Any
+from urllib.parse import urlparse
 
 import untils.redis_db as redis_un
 import db.orm.utils as db
@@ -106,6 +108,60 @@ def forget_push_subscription(endpoint: str):
                     pass
                 return True
     return False
+
+
+_ALLOWED_PUSH_HOSTS = (
+    "fcm.googleapis.com",
+    "android.googleapis.com",
+    "updates.push.services.mozilla.com",
+    "push.services.mozilla.com",
+    "web.push.apple.com",
+    "push.apple.com",
+    "notify.windows.com",
+    "webpush.services.mozilla.com",
+    "push.samsungosp.com",
+)
+
+
+def is_valid_push_endpoint(endpoint: Any) -> bool:
+    """Validate that a Web Push endpoint is an HTTPS URL for an allowlisted push service."""
+    if not isinstance(endpoint, str) or not endpoint or len(endpoint) > 2048:
+        return False
+
+    try:
+        parsed = urlparse(endpoint)
+        port = parsed.port
+    except ValueError:
+        return False
+
+    if parsed.scheme != "https":
+        return False
+    if not parsed.hostname:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if port not in (None, 443):
+        return False
+
+    host = parsed.hostname.lower()
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+
+    return any(host == allowed or host.endswith("." + allowed) for allowed in _ALLOWED_PUSH_HOSTS)
+
+
+def is_valid_push_key(value: Any) -> bool:
+    """Validate a Web Push subscription key (p256dh or auth)."""
+    if not isinstance(value, str):
+        return False
+    if not (8 <= len(value) <= 512):
+        return False
+    if any(ch.isspace() for ch in value):
+        return False
+    return True
 
 
 def normalize_subscription(sub: Any):
