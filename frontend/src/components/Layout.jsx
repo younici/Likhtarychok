@@ -236,6 +236,17 @@ export default function Layout() {
 
           <div className={styles.footerBottom}>
             <span>© 2025–2026 Likhtarychok. Дані: АТ «Житомиробленерго».</span>
+            <span>
+              Розробник:{" "}
+              <a
+                href="https://younici.com"
+                target="_blank"
+                rel="noreferrer"
+                className={styles.footerDevLink}
+              >
+                younici
+              </a>
+            </span>
             <span>Графік синхронізується кожні 5 хвилин</span>
           </div>
         </div>
